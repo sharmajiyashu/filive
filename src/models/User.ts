@@ -76,6 +76,7 @@ export interface IUser extends Document {
   activeChatBubble?: mongoose.Types.ObjectId;
   activeTheme?: mongoose.Types.ObjectId;
   activeRide?: mongoose.Types.ObjectId;
+  selectedRoleTag?: string | null;
   isBd: boolean;
   isCustomerService?: boolean;
   isCs?: boolean;
@@ -236,6 +237,7 @@ const UserSchema: Schema = new Schema(
     activeChatBubble: { type: Schema.Types.ObjectId, ref: 'StoreItem' },
     activeTheme: { type: Schema.Types.ObjectId, ref: 'StoreItem' },
     activeRide: { type: Schema.Types.ObjectId, ref: 'StoreItem' },
+    selectedRoleTag: { type: String, default: null },
     isBd: { type: Boolean, default: false },
     isCustomerService: { type: Boolean, default: false },
     isCs: { type: Boolean, default: false },

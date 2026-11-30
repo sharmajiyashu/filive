@@ -143,7 +143,8 @@ export class PaymentMethodService {
       const settingKey = GATEWAY_SETTING_KEYS[method.gateway as PaymentGatewayKey];
       if (settingKey) {
         const enabled = await this.appSettingService.getSettingValue(settingKey);
-        if (enabled === false) continue;
+        const isFalsy = enabled === false || enabled === 'false' || enabled === '0' || enabled === 0;
+        if (isFalsy) continue;
       }
 
       available.push({
@@ -172,7 +173,8 @@ export class PaymentMethodService {
 
     const settingKey = GATEWAY_SETTING_KEYS[gateway];
     const enabled = await this.appSettingService.getSettingValue(settingKey);
-    if (enabled === false) {
+    const isFalsy = enabled === false || enabled === 'false' || enabled === '0' || enabled === 0;
+    if (isFalsy) {
       throw new Error(`${gateway} payment gateway is currently disabled by administrator`);
     }
 

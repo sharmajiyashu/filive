@@ -128,6 +128,40 @@ export default (router: Router) => {
 
     /**
      * @swagger
+     * /app/auth/firebase-phone-login:
+     *   post:
+     *     summary: Login/Signup using verified Firebase Phone Auth ID Token
+     *     tags: [Auth]
+     *     requestBody:
+     *       required: true
+     *       content:
+     *         application/json:
+     *           schema:
+     *             type: object
+     *             required:
+     *               - idToken
+     *             properties:
+     *               idToken:
+     *                 type: string
+     *               referralCode:
+     *                 type: string
+     *     responses:
+     *       200:
+     *         description: Firebase phone login successful
+     */
+    router.post('/auth/firebase-phone-login', async (req: Request, res: Response) => {
+        try {
+            const { idToken, referralCode } = req.body || {};
+            const { deviceId, deviceModel } = getDeviceSignals(req);
+            const result = await authService.userVerifyFirebaseToken(idToken, deviceId, deviceModel, referralCode);
+            return ResponseWrapper.success(res, result, 'Firebase phone login successful');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error);
+        }
+    });
+
+    /**
+     * @swagger
      * /app/auth/google:
      *   post:
      *     summary: Google Login and Sign up

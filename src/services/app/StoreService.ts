@@ -5,7 +5,14 @@ import User from '../../models/User';
 import CoinHistory from '../../models/CoinHistory';
 import mongoose from 'mongoose';
 import { addDays, addMonths, addYears } from 'date-fns';
-import { clearExpiredActiveStoreItems, formatStoreItem, ACTIVE_STORE_FIELD_BY_TYPE, normalizeStoreTypeQuery } from '../../utils/activeStorePopulate';
+import {
+  clearExpiredActiveStoreItems,
+  formatStoreItem,
+  ACTIVE_STORE_FIELD_BY_TYPE,
+  normalizeStoreTypeQuery,
+  getEligibleRoleTagsForUser,
+  createRoleFramePurchasedItem,
+} from '../../utils/activeStorePopulate';
 
 @Service()
 export class StoreService {
@@ -268,15 +275,15 @@ export class StoreService {
       populate: { path: 'media' }
     });
 
-    if (type) {
-      const norm = normalizeStoreTypeQuery(type);
-      items = items.filter((item: any) => item.storeItemId && (normalizeStoreTypeQuery(item.storeItemId.type) === norm || (item.storeItemId as any).type === norm));
+    const normType = type ? normalizeStoreTypeQuery(type) : undefined;
+    if (normType) {
+      items = items.filter((item: any) => item.storeItemId && (normalizeStoreTypeQuery(item.storeItemId.type) === normType || (item.storeItemId as any).type === normType));
     }
 
     const userDoc: any = await User.findById(userId).lean();
     const now = new Date();
 
-    const paginatedItems = items.slice(skip, skip + limit).map((item: any) => {
+    const formattedPurchasedItems = items.map((item: any) => {
       const obj = item.toObject ? item.toObject() : item;
       const formattedStoreItem = formatStoreItem(obj.storeItemId);
       const remainingMs = Math.max(0, new Date(obj.expiresAt).getTime() - now.getTime());
@@ -301,17 +308,86 @@ export class StoreService {
       };
     });
 
+    let allItems = formattedPurchasedItems;
+
+    // Inject eligible Role Frame items when querying frame or all categories
+    if (!normType || normType === 'frame') {
+      const eligibleRoles = await getEligibleRoleTagsForUser(userDoc);
+      if (eligibleRoles.length > 0) {
+        const hasStoreFrameEquipped = formattedPurchasedItems.some((p: any) => {
+          const t = normalizeStoreTypeQuery(p.type || p.storeItemId?.type);
+          return t === 'frame' && p.inUse;
+        });
+
+        const activeRoleTag = (!hasStoreFrameEquipped && userDoc?.selectedRoleTag !== 'none')
+          ? (userDoc?.selectedRoleTag || eligibleRoles[0].role)
+          : null;
+
+        const rolePurchasedItems = eligibleRoles.map((r: any) => {
+          const isEquipped = activeRoleTag === r.role;
+          return createRoleFramePurchasedItem(userId, r, isEquipped);
+        });
+
+        allItems = [...rolePurchasedItems, ...formattedPurchasedItems];
+      }
+    }
+
+    const paginatedItems = allItems.slice(skip, skip + limit);
+
     return {
       data: paginatedItems,
-      total: items.length,
+      total: allItems.length,
       page,
       limit,
-      totalPages: Math.ceil(items.length / limit)
+      totalPages: Math.ceil(allItems.length / limit)
     };
   }
 
   public async toggleItemInUse(userId: string, userStoreItemId: string, useStatus: boolean) {
     await clearExpiredActiveStoreItems(userId);
+
+    // Handle equipping / un-equipping role frames
+    if (userStoreItemId && userStoreItemId.startsWith('role_tag_')) {
+      const role = userStoreItemId.replace('role_tag_', '');
+      const user = await User.findById(userId);
+      if (!user) throw new Error('User not found');
+
+      const eligibleRoles = await getEligibleRoleTagsForUser(user);
+      const matchedRole = eligibleRoles.find((r: any) => r.role === role);
+      if (!matchedRole) {
+        throw new Error(`You do not have the ${role} role to equip this frame.`);
+      }
+
+      if (useStatus) {
+        // Un-equip all purchased store frames for this user
+        const otherItems = await UserStoreItem.find({
+          userId: new mongoose.Types.ObjectId(userId),
+          inUse: true,
+        }).populate('storeItemId');
+
+        for (const other of otherItems) {
+          const otherType = normalizeStoreTypeQuery((other.storeItemId as any)?.type);
+          if (otherType === 'frame') {
+            other.inUse = false;
+            await other.save();
+          }
+        }
+
+        user.selectedRoleTag = role;
+        user.activeFrame = undefined;
+        (user as any).frame = undefined;
+        await user.save();
+      } else {
+        if (user.selectedRoleTag === role || !user.selectedRoleTag) {
+          user.selectedRoleTag = 'none';
+        }
+        user.activeFrame = undefined;
+        (user as any).frame = undefined;
+        await user.save();
+      }
+
+      return createRoleFramePurchasedItem(userId, matchedRole, useStatus);
+    }
 
     const isObjId = mongoose.Types.ObjectId.isValid(userStoreItemId);
     const lookupConditions: any[] = [];
@@ -372,6 +448,7 @@ export class StoreService {
 
       if (itemType === 'frame') {
         (user as any).frame = useStatus ? targetStoreItemId : null;
+        user.selectedRoleTag = useStatus ? null : 'none';
       } else if (itemType === 'chat_bubble') {
         (user as any).chatBubble = useStatus ? targetStoreItemId : null;
         (user as any).chat_bubble = useStatus ? targetStoreItemId : null;

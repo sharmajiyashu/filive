@@ -28,9 +28,16 @@ export default {
     apple: {
         clientId: process.env.APPLE_CLIENT_ID || ''
     },
+    /**
+     * Facebook Login Configuration
+     * Guide & Keytool commands: see src/config/facebook_setup_guide.md
+     * Keytool command for Android Key Hash:
+     * keytool -exportcert -alias androiddebugkey -keystore ~/.android/debug.keystore | openssl sha1 -binary | openssl base64
+     */
     facebook: {
-        appId: process.env.FACEBOOK_APP_ID || '',
-        appSecret: process.env.FACEBOOK_APP_SECRET || ''
+        appId: process.env.FACEBOOK_APP_ID || '1498340645678792',
+        appSecret: process.env.FACEBOOK_APP_SECRET || '8655589e4aa5fecbfe334b5668e504af',
+        clientToken: process.env.FACEBOOK_CLIENT_TOKEN || 'e3f14dd6a8a2ec550854108adba7e008'
     },
     microsoft: {
         tenantId: process.env.MICROSOFT_TENANT_ID || 'undefined',

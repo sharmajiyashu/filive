@@ -131,6 +131,13 @@ export async function seedSettings() {
       { key: 'payment_gateway_razorpay_key_id', value: 'rzp_live_TOLcZZUrGcgCad', description: 'Razorpay Live Key ID' },
       { key: 'payment_gateway_razorpay_key_secret', value: 'l2iC9Y61NpDsaec0FROTkqsr', description: 'Razorpay Live Secret Key' },
 
+      { key: 'auth_otp_provider', value: 'firebase', description: 'Default OTP delivery provider: firebase (Free SMS) or whatsapp' },
+
+      // Facebook Auth Settings Seed
+      { key: 'facebook_login_enabled', value: true, description: 'Facebook login toggle status' },
+      { key: 'facebook_app_id', value: process.env.FACEBOOK_APP_ID || '1498340645678792', description: 'Facebook App ID' },
+      { key: 'facebook_app_secret', value: process.env.FACEBOOK_APP_SECRET || '8655589e4aa5fecbfe334b5668e504af', description: 'Facebook App Secret' },
+      { key: 'facebook_client_token', value: process.env.FACEBOOK_CLIENT_TOKEN || 'e3f14dd6a8a2ec550854108adba7e008', description: 'Facebook Client Token' },
       // Google Play In-App Gateway Seed
       { key: 'payment_gateway_googleplay_enabled', value: true, description: 'Google Play IAP gateway toggle status' },
       { key: 'payment_gateway_googleplay_package_name', value: 'com.filive.app', description: 'Google Play App Package Name' },

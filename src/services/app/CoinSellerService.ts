@@ -10,7 +10,7 @@ import { MediaService } from '../common/MediaService';
 import { CloudinaryService } from '../common/CloudinaryService';
 import { MediaType } from '../../constants/enum';
 import { getUserCountryAndLevels, resolveCountryObject, toPlainObject } from '../../utils/userLookup';
-import { formatStoreItem } from '../../utils/activeStorePopulate';
+import { formatStoreItem, resolveUserActiveFrame } from '../../utils/activeStorePopulate';
 import Country from '../../models/Country';
 import { CoinsellerRankingService } from './CoinsellerRankingService';
 import { CoinService } from './CoinService';
@@ -502,6 +502,8 @@ export class CoinSellerService {
       return n.toString();
     };
 
+    const resolvedFrame = await resolveUserActiveFrame(seller);
+
     return {
       userId: seller.userId,
       name: seller.name,
@@ -509,7 +511,7 @@ export class CoinSellerService {
       whatsapp: seller.whatsapp,
       countryCode: (seller.countryId as any)?.code || seller.country || null,
       profileImage: seller.profileImage,
-      activeFrame: formatStoreItem(seller.activeFrame),
+      activeFrame: resolvedFrame,
       paymentMethods: seller.coinSellerPaymentMethods ? {
         upiId: seller.coinSellerPaymentMethods.upiId || '',
         qrCode: toPlainObject(seller.coinSellerPaymentMethods.qrCode) || null,
@@ -797,6 +799,7 @@ export class CoinSellerService {
 
     const { country, countryId, level, levelInfo, richLevelInfo, charmLevel, charmLevelInfo } =
       await getUserCountryAndLevels(user, this.levelService);
+    const resolvedFrame = await resolveUserActiveFrame(user);
 
     return {
       id: user._id,
@@ -804,7 +807,7 @@ export class CoinSellerService {
       name: user.name,
       email: user.email,
       profileImage: toPlainObject(user.profileImage),
-      activeFrame: formatStoreItem(user.activeFrame),
+      activeFrame: resolvedFrame,
       isPremium: user.isPremium,
       location: user.location,
       countryId,
@@ -871,12 +874,14 @@ export class CoinSellerService {
           }
         }
 
+        const resolvedFrame = await resolveUserActiveFrame(seller);
+
         return {
           _id: seller._id,
           userId: seller.userId,
           name: seller.name || 'Seller',
           profileImage: toPlainObject(seller.profileImage) || null,
-          activeFrame: formatStoreItem(seller.activeFrame),
+          activeFrame: resolvedFrame,
           mobile: seller.mobile || '',
           whatsapp: seller.whatsapp || '',
           whatsappCountryCode: seller.whatsappCountryCode || '',
@@ -1100,12 +1105,14 @@ export class CoinSellerService {
         const isRecentActive = (seller as any).lastActiveAt ? new Date((seller as any).lastActiveAt).getTime() > twoMinutesAgo : false;
         const isOnline = isSocketOnline || (!ioServer && (seller as any).isOnline === true && isRecentActive);
 
+        const resolvedFrame = await resolveUserActiveFrame(seller);
+
         return {
           _id: seller._id,
           userId: seller.userId,
           name: seller.name || 'Seller',
           profileImage: toPlainObject(seller.profileImage) || null,
-          activeFrame: formatStoreItem(seller.activeFrame),
+          activeFrame: resolvedFrame,
           mobile: seller.mobile || '',
           whatsapp: seller.whatsapp || '',
           whatsappCountryCode: (seller as any).whatsappCountryCode || '',
@@ -1521,13 +1528,15 @@ export class CoinSellerService {
       return n.toString();
     };
 
+    const resolvedFrame = await resolveUserActiveFrame(seller);
+
     return {
       sellerId: seller._id,
       _id: seller._id,
       userId: seller.userId,
       name: seller.name || 'Seller',
       profileImage: toPlainObject(seller.profileImage) || null,
-      activeFrame: formatStoreItem(seller.activeFrame),
+      activeFrame: resolvedFrame,
       mobile: seller.mobile || '',
       whatsapp: seller.whatsapp || '',
       whatsappCountryCode: (seller as any).whatsappCountryCode || '',
@@ -1584,10 +1593,28 @@ export class CoinSellerService {
       payoutQuery.countries = { $in: [code, 'ALL', '*'] };
     }
     const payoutMethods = await PayoutMethodModel.find(payoutQuery).populate('media').sort({ name: 1 }).lean();
+    const appSettingService = Container.get(AppSettingService);
+
+    const gatewaySettingKeys: Record<string, string> = {
+      razorpay: 'payment_gateway_razorpay_enabled',
+      cashfree: 'payment_gateway_cashfree_enabled',
+      pandapay: 'payment_gateway_pandapay_enabled',
+      googleplay: 'payment_gateway_googleplay_enabled',
+      applepay: 'payment_gateway_applepay_enabled',
+    };
 
     const gatewayList: any[] = [];
 
     for (const m of methods as any[]) {
+      if (m.showInApp === false) continue;
+      const gwKey = (m.gateway || '').toLowerCase();
+      const settingKey = gatewaySettingKeys[gwKey];
+      if (settingKey) {
+        const enabled = await appSettingService.getSettingValue(settingKey);
+        const isFalsy = enabled === false || enabled === 'false' || enabled === '0' || enabled === 0;
+        if (isFalsy) continue;
+      }
+
       gatewayList.push({
         key: m.gateway,
         gateway: m.gateway,

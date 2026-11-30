@@ -52,6 +52,7 @@ export class AppSettingService {
     party_room_banners: ['https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200'],
     recharge_offer_banners: ['https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1200'],
     default_album_image_url: '',
+    auth_otp_provider: 'firebase', // 'firebase' | 'whatsapp'
     // Role Tag Settings
     host_role_image: '',
     agency_role_image: '',
@@ -127,9 +128,9 @@ export class AppSettingService {
     google_ios_client_id: process.env.GOOGLE_IOS_CLIENT_ID || '',
 
     facebook_login_enabled: true,
-    facebook_app_id: process.env.FACEBOOK_APP_ID || '',
-    facebook_app_secret: process.env.FACEBOOK_APP_SECRET || '',
-    facebook_client_token: process.env.FACEBOOK_CLIENT_TOKEN || '',
+    facebook_app_id: process.env.FACEBOOK_APP_ID || '1498340645678792',
+    facebook_app_secret: process.env.FACEBOOK_APP_SECRET || '8655589e4aa5fecbfe334b5668e504af',
+    facebook_client_token: process.env.FACEBOOK_CLIENT_TOKEN || 'e3f14dd6a8a2ec550854108adba7e008',
 
     phone_login_enabled: true,
     email_login_enabled: true,

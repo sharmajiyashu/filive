@@ -82,9 +82,62 @@ export function formatStoreItem(item: any) {
     url: path || '',
     priceOptions: raw.priceOptions || [],
     isActive: raw.isActive ?? true,
+    isRoleTag: raw.isRoleTag ?? false,
+    role: raw.role,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
+}
+
+/** Resolves active frame for a user or seller with role tag fallback if no store frame is equipped */
+export async function resolveUserActiveFrame(user: any): Promise<any> {
+  if (!user) return null;
+  const rawUser = user.toObject ? user.toObject() : { ...user };
+  let activeFrame: any = formatStoreItem(rawUser.activeFrame || rawUser.frame);
+
+  const selectedRole = rawUser.selectedRoleTag;
+  if (selectedRole === 'none') {
+    return activeFrame;
+  }
+
+  const eligibleRoleTags = await getEligibleRoleTagsForUser(rawUser);
+  let userRoleTag: string | null = null;
+  let userRoleLabel: string = '';
+  let roleImageUrl: string = '';
+
+  if (selectedRole) {
+    const matched = eligibleRoleTags.find(r => r.role === selectedRole);
+    if (matched) {
+      userRoleTag = matched.role;
+      userRoleLabel = matched.label;
+      roleImageUrl = matched.image;
+    }
+  }
+
+  if (!userRoleTag && eligibleRoleTags.length > 0) {
+    userRoleTag = eligibleRoleTags[0].role;
+    userRoleLabel = eligibleRoleTags[0].label;
+    roleImageUrl = eligibleRoleTags[0].image;
+  }
+
+  if (!activeFrame && roleImageUrl) {
+    const isSvga = roleImageUrl.toLowerCase().endsWith('.svga') || roleImageUrl.includes('.svga');
+    activeFrame = {
+      _id: `role_tag_${userRoleTag}`,
+      id: `role_tag_${userRoleTag}`,
+      name: `${userRoleLabel} Role Tag`,
+      type: 'frame',
+      media: { url: roleImageUrl, type: isSvga ? 'svga' : 'image' },
+      path: roleImageUrl,
+      url: roleImageUrl,
+      priceOptions: [],
+      isActive: true,
+      isRoleTag: true,
+      role: userRoleTag,
+    };
+  }
+
+  return activeFrame;
 }
 
 export async function clearExpiredActiveStoreItems(userId?: string) {
@@ -152,6 +205,96 @@ export async function stripExpiredActiveStoreOnUser(user: any) {
   }
 
   return user;
+}
+
+export interface IUserEligibleRole {
+  role: 'cs' | 'agency' | 'coin_trader' | 'host';
+  label: string;
+  image: string;
+  id: string;
+}
+
+export async function getEligibleRoleTagsForUser(rawUser: any): Promise<IUserEligibleRole[]> {
+  if (!rawUser) return [];
+  const userIdStr = (rawUser._id || rawUser.id)?.toString();
+
+  const roleSettings = await getCachedRoleSettings();
+  const csRoleImage = roleSettings.cs_role_image || roleSettings.customer_service_role_image || roleSettings.bd_role_image || '';
+  const agencyRoleImage = roleSettings.agency_role_image || '';
+  const coinTraderRoleImage = roleSettings.coin_trader_role_image || '';
+  const hostRoleImage = roleSettings.host_role_image || '';
+
+  let isCs = Boolean(rawUser.isCustomerService || rawUser.isCs || (rawUser as any).isBd || rawUser.userRole === 'customer_service' || rawUser.userRole === 'cs');
+  let isCoinTrader = Boolean(rawUser.isCoinseller || (rawUser as any).isCoinsellerActive || (rawUser as any).role === 'coinseller');
+  let isAgency = Boolean(rawUser.ownedAgency || rawUser.agency || rawUser.isAgency || (rawUser as any).isAgencyOwner);
+  let isHost = Boolean(rawUser.isBecomeHost || rawUser.isAgencyHost || rawUser.userRole === 'host');
+
+  if (userIdStr && mongoose.Types.ObjectId.isValid(userIdStr)) {
+    try {
+      const AgencyModel = mongoose.model('Agency');
+      const checks: Promise<any>[] = [];
+      if (!isCs && csRoleImage) {
+        checks.push(AgencyModel.exists({ bdId: new mongoose.Types.ObjectId(userIdStr) }).then(res => { if (res) isCs = true; }));
+      }
+      if (!isAgency && agencyRoleImage) {
+        checks.push(AgencyModel.exists({ creatorId: new mongoose.Types.ObjectId(userIdStr), isVerified: true, status: 'approved' }).then(res => { if (res) isAgency = true; }));
+      }
+      if (checks.length > 0) {
+        await Promise.all(checks);
+      }
+    } catch { }
+  }
+
+  const list: IUserEligibleRole[] = [];
+  if (isCs && csRoleImage) {
+    list.push({ role: 'cs', label: 'Customer Service', image: csRoleImage, id: 'role_tag_cs' });
+  }
+  if (isAgency && agencyRoleImage) {
+    list.push({ role: 'agency', label: 'Agency', image: agencyRoleImage, id: 'role_tag_agency' });
+  }
+  if (isCoinTrader && coinTraderRoleImage) {
+    list.push({ role: 'coin_trader', label: 'Coin Trader', image: coinTraderRoleImage, id: 'role_tag_coin_trader' });
+  }
+  if (isHost && hostRoleImage) {
+    list.push({ role: 'host', label: 'Host', image: hostRoleImage, id: 'role_tag_host' });
+  }
+
+  return list;
+}
+
+export function createRoleFramePurchasedItem(userId: string, roleInfo: IUserEligibleRole, isEquipped: boolean) {
+  const isSvga = roleInfo.image.toLowerCase().endsWith('.svga') || roleInfo.image.includes('.svga');
+  const storeItem = {
+    _id: roleInfo.id,
+    id: roleInfo.id,
+    name: `${roleInfo.label} Role Frame`,
+    type: 'frame',
+    media: { url: roleInfo.image, type: isSvga ? 'svga' : 'image' },
+    path: roleInfo.image,
+    url: roleInfo.image,
+    priceOptions: [],
+    isActive: true,
+    isRoleTag: true,
+    role: roleInfo.role,
+  };
+
+  return {
+    _id: roleInfo.id,
+    id: roleInfo.id,
+    userId,
+    storeItemId: storeItem,
+    storeItem: storeItem,
+    type: 'frame',
+    path: roleInfo.image,
+    url: roleInfo.image,
+    inUse: isEquipped,
+    isRoleTag: true,
+    role: roleInfo.role,
+    purchasedAt: new Date(0).toISOString(),
+    expiresAt: '2099-12-31T23:59:59.999Z',
+    remainingMs: 999999999999,
+    remainingDays: 9999,
+  };
 }
 
 /** Formats a user object with all active store items (with path and type) and active purchases list. */
@@ -245,43 +388,32 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
   const coinTraderRoleImage = roleSettings.coin_trader_role_image || '';
   const hostRoleImage = roleSettings.host_role_image || '';
 
+  const eligibleRoleTags = await getEligibleRoleTagsForUser(rawUser);
+
   let userRoleTag: string | null = null;
   let userRoleLabel: string = '';
   let roleImageUrl: string = '';
 
-  let isCs = Boolean(rawUser.isCustomerService || rawUser.isCs || (rawUser as any).isBd || rawUser.userRole === 'customer_service' || rawUser.userRole === 'cs');
-  let isCoinTrader = Boolean(rawUser.isCoinseller);
-  let isAgency = Boolean(rawUser.ownedAgency || rawUser.agency || rawUser.isAgency);
-  let isHost = Boolean(rawUser.isBecomeHost || rawUser.isAgencyHost || rawUser.userRole === 'host');
+  const selectedRole = rawUser.selectedRoleTag;
 
-  if (!isCs && !isAgency && !isHost && userIdStr && mongoose.Types.ObjectId.isValid(userIdStr)) {
-    try {
-      const AgencyModel = mongoose.model('Agency');
-      const [bdAgencyExists, creatorAgencyExists] = await Promise.all([
-        csRoleImage ? AgencyModel.exists({ bdId: new mongoose.Types.ObjectId(userIdStr) }) : false,
-        agencyRoleImage ? AgencyModel.exists({ creatorId: new mongoose.Types.ObjectId(userIdStr), isVerified: true, status: 'approved' }) : false,
-      ]);
-      if (bdAgencyExists) isCs = true;
-      if (creatorAgencyExists) isAgency = true;
-    } catch { }
+  if (selectedRole === 'none') {
+    // User explicitly chose not to wear any frame
+    userRoleTag = null;
+    roleImageUrl = '';
+  } else if (selectedRole) {
+    const matched = eligibleRoleTags.find(r => r.role === selectedRole);
+    if (matched) {
+      userRoleTag = matched.role;
+      userRoleLabel = matched.label;
+      roleImageUrl = matched.image;
+    }
   }
 
-  if (isCs && csRoleImage) {
-    userRoleTag = 'cs';
-    userRoleLabel = 'Customer Service';
-    roleImageUrl = csRoleImage;
-  } else if (isAgency && agencyRoleImage) {
-    userRoleTag = 'agency';
-    userRoleLabel = 'Agency';
-    roleImageUrl = agencyRoleImage;
-  } else if (isCoinTrader && coinTraderRoleImage) {
-    userRoleTag = 'coin_trader';
-    userRoleLabel = 'Coin Trader';
-    roleImageUrl = coinTraderRoleImage;
-  } else if (isHost && hostRoleImage) {
-    userRoleTag = 'host';
-    userRoleLabel = 'Host';
-    roleImageUrl = hostRoleImage;
+  // If no specific role selected (or previously selected role is no longer eligible), use default priority if not 'none'
+  if (!userRoleTag && selectedRole !== 'none' && eligibleRoleTags.length > 0) {
+    userRoleTag = eligibleRoleTags[0].role;
+    userRoleLabel = eligibleRoleTags[0].label;
+    roleImageUrl = eligibleRoleTags[0].image;
   }
 
   if (!activeFrame && roleImageUrl) {
@@ -304,6 +436,8 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
   rawUser.roleTag = {
     currentRole: userRoleTag || null,
     currentRoleImage: roleImageUrl || '',
+    selectedRoleTag: rawUser.selectedRoleTag || null,
+    eligibleRoles: eligibleRoleTags.map(r => r.role),
     hostRoleImage,
     agencyRoleImage,
     coinTraderRoleImage,
@@ -367,9 +501,16 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
         };
       });
 
-      rawUser.purchasedStoreItems = purchasedStoreItems;
-      rawUser.purchasedItems = purchasedStoreItems;
-      rawUser.activeStorePurchases = purchasedStoreItems;
+      const rolePurchasedItems = eligibleRoleTags.map((r) => {
+        const isEquipped = Boolean(activeFrame && (activeFrame._id === r.id || activeFrame.id === r.id));
+        return createRoleFramePurchasedItem(userIdStr, r, isEquipped);
+      });
+
+      const allPurchased = [...rolePurchasedItems, ...purchasedStoreItems];
+
+      rawUser.purchasedStoreItems = allPurchased;
+      rawUser.purchasedItems = allPurchased;
+      rawUser.activeStorePurchases = allPurchased;
     } catch {
       rawUser.purchasedStoreItems = rawUser.purchasedStoreItems || [];
       rawUser.purchasedItems = rawUser.purchasedItems || [];

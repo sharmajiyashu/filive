@@ -15,6 +15,7 @@ import AppLogger from '../../api/loaders/logger';
 import { ensureUserReferralCode, getReferralDeepLink } from '../../utils/referral';
 import { resolveCountryFromSignals, isoFromDialCode } from '../../utils/phoneCountry';
 import OtpDeliveryService, { OtpChannel } from './OtpDeliveryService';
+import admin from 'firebase-admin';
 
 
 @Service()
@@ -696,6 +697,137 @@ export class AuthenticationService {
                 deletionDetails: deletionStatus,
                 referralCode,
                 referCode: referralCode,
+                deepLink,
+                followersCount,
+                followingCount
+            } as any
+        };
+    }
+
+    /**
+     * Verifies Firebase Phone Auth ID Token, finds/creates user, and issues application JWT session token.
+     */
+    async userVerifyFirebaseToken(
+        idToken: string,
+        deviceId?: string,
+        deviceModel?: string,
+        referralCode?: string,
+        appType: 'filive' | 'fivo' = 'filive'
+    ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
+        if (!idToken || !idToken.trim()) {
+            throw new Error('Firebase ID Token is required');
+        }
+
+        if (deviceId) {
+            await this.assertDeviceNotBanned(deviceId);
+        }
+
+        let decodedToken: admin.auth.DecodedIdToken;
+        try {
+            decodedToken = await admin.auth().verifyIdToken(idToken.trim());
+        } catch (err: any) {
+            AppLogger.error(`[AuthenticationService] Firebase ID Token verification failed: ${err.message}`);
+            throw new Error('Invalid or expired Firebase verification token');
+        }
+
+        const phoneNumber = decodedToken.phone_number;
+        if (!phoneNumber) {
+            throw new Error('Firebase token does not contain a verified phone number');
+        }
+
+        const cleanMobile = phoneNumber.replace(/[\s\-\+]/g, '');
+        const candidateNumbers = Array.from(new Set([
+            phoneNumber,
+            cleanMobile,
+            `+${cleanMobile}`,
+            cleanMobile.slice(-10),
+            `91${cleanMobile.slice(-10)}`,
+            `+91${cleanMobile.slice(-10)}`
+        ]));
+
+        let user = await User.findOne({
+            mobile: { $in: candidateNumbers }
+        }).populate('profileImage').populate('countryId');
+
+        let isNewUser = false;
+
+        if (!user) {
+            // New user registered via Firebase Phone Auth
+            isNewUser = true;
+            user = new User({
+                mobile: phoneNumber,
+                name: 'User',
+                authProvider: 'phone',
+                isOnline: false,
+                coins: 0,
+                beans: 0,
+                loginIn: appType,
+                registerIn: appType,
+                appType: appType,
+                deviceId: deviceId || undefined,
+                deviceModel: deviceModel || undefined,
+            });
+
+            if (referralCode) {
+                const referrer = await User.findOne({
+                    $or: [
+                        { referralCode: referralCode.trim() },
+                        { referralLink: { $regex: referralCode.trim(), $options: 'i' } }
+                    ]
+                });
+                if (referrer) {
+                    user.referredBy = referrer._id;
+                }
+            }
+
+            await user.save();
+        }
+
+        await this.assertUserNotBlocked(user, deviceId);
+        const deletionStatus = this.checkAndHandleDeletedAccount(user);
+
+        const referrerId = user.referredBy ? user.referredBy.toString() : null;
+        user.referredBy = undefined;
+        user.lastLoginAt = new Date();
+        if (deviceId) user.deviceId = deviceId;
+        if (deviceModel) user.deviceModel = deviceModel;
+        if (!user.registerIn) user.registerIn = appType;
+        user.loginIn = appType;
+        user.appType = appType;
+        await user.save();
+
+        if (isNewUser && referrerId) {
+            try {
+                const { CoinService } = require('../app/CoinService');
+                const coinService: any = Container.get(CoinService);
+                await coinService.processReferralReward(referrerId, user._id.toString());
+            } catch (err) {
+                AppLogger.error(`Error rewarding referrer ${referrerId}: ${err}`);
+            }
+        }
+
+        const token = this.generateToken(user._id.toString(), user.userRole);
+        const followersCount = await Follow.countDocuments({ followingId: user._id, status: 'accepted' });
+        const followingCount = await Follow.countDocuments({ followerId: user._id, status: 'accepted' });
+        const { referralCode: userRefCode } = await ensureUserReferralCode(user);
+        const deepLink = await getReferralDeepLink(userRefCode);
+
+        const userObj: any = user.toObject();
+        if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
+        if (typeof userObj.coins === 'number') userObj.coins = Math.round(userObj.coins);
+
+        return {
+            token,
+            isNewUser,
+            isPendingDeletion: deletionStatus.isPendingDeletion,
+            deletionDetails: deletionStatus,
+            user: {
+                ...userObj,
+                isDeleted: user.isDeleted,
+                deletionReason: user.deletionReason,
+                deletionDetails: deletionStatus,
+                referralCode: userRefCode,
+                referCode: userRefCode,
                 deepLink,
                 followersCount,
                 followingCount
