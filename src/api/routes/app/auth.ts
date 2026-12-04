@@ -8,6 +8,7 @@ import { appAuthMiddleware } from '../../middleware/appAuthMiddleware';
 import { UserService } from '../../../services/app/UserService';
 import User from '../../../models/User';
 import { countryCodeFromIpHeaders } from '../../../utils/phoneCountry';
+import { normalizeCoinSellerFlags } from '../../../utils/activeStorePopulate';
 
 export default (router: Router) => {
     const authService = Container.get(AuthenticationService);
@@ -469,7 +470,8 @@ export default (router: Router) => {
                 if (!user) {
                     return ResponseWrapper.error(res, 'User not found', 404);
                 }
-                return ResponseWrapper.success(res, user, 'Current user profile fetched successfully');
+                const userObj = normalizeCoinSellerFlags(user.toObject ? user.toObject() : { ...user });
+                return ResponseWrapper.success(res, userObj, 'Current user profile fetched successfully');
             } catch (error: any) {
                 return ResponseWrapper.error(res, error);
             }

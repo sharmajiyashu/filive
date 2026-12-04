@@ -106,7 +106,7 @@ export class CoinService {
   }
 
   async getWallet(userId: string) {
-    const user = await User.findById(userId).select('coins beans coinSellerCoins isCoinseller country countryId countryCode mobile nationality');
+    const user = await User.findById(userId).select('coins beans coinSellerCoins isCoinseller isCoinsellerActive country countryId countryCode mobile nationality');
     if (!user) throw new Error('User not found');
 
     const userMobile = ((user as any).mobile || (user as any).phoneNumber || '').toString();
@@ -122,7 +122,8 @@ export class CoinService {
       coins: user.coins || 0,
       beans: user.beans || 0,
       coinSellerCoins: user.coinSellerCoins || 0,
-      isCoinseller: user.isCoinseller || false,
+      isCoinseller: Boolean(user.isCoinseller),
+      isCoinsellerActive: Boolean(user.isCoinseller && user.isCoinsellerActive !== false),
       country: resolvedCountry.name,
       countryCode: resolvedCountry.code,
       countryFlag: resolvedCountry.flag,

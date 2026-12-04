@@ -55,6 +55,15 @@ export const ACTIVE_STORE_POPULATE = [
   { path: 'activeRide', populate: { path: 'media' } },
 ] as const;
 
+/** Normalizes coin seller flags so non-coin-sellers never expose isCoinsellerActive: true. */
+export function normalizeCoinSellerFlags<T extends Record<string, any>>(userObj: T): T {
+  if (!userObj || typeof userObj !== 'object') return userObj;
+  const isSeller = Boolean(userObj.isCoinseller);
+  (userObj as any).isCoinseller = isSeller;
+  (userObj as any).isCoinsellerActive = Boolean(isSeller && userObj.isCoinsellerActive !== false);
+  return userObj;
+}
+
 /** Format a store item document or object to ensure path, url, type, and media are properly present. */
 export function formatStoreItem(item: any) {
   if (!item) return null;
@@ -92,7 +101,7 @@ export function formatStoreItem(item: any) {
 /** Resolves active frame for a user or seller with role tag fallback if no store frame is equipped */
 export async function resolveUserActiveFrame(user: any): Promise<any> {
   if (!user) return null;
-  const rawUser = user.toObject ? user.toObject() : { ...user };
+  const rawUser = normalizeCoinSellerFlags(user.toObject ? user.toObject() : { ...user });
   let activeFrame: any = formatStoreItem(rawUser.activeFrame || rawUser.frame);
 
   const selectedRole = rawUser.selectedRoleTag;
@@ -300,7 +309,7 @@ export function createRoleFramePurchasedItem(userId: string, roleInfo: IUserElig
 /** Formats a user object with all active store items (with path and type) and active purchases list. */
 export async function formatUserActiveStoreItems(user: any, includePurchasedList: boolean = true) {
   if (!user) return null;
-  const rawUser = user.toObject ? user.toObject() : { ...user };
+  const rawUser = normalizeCoinSellerFlags(user.toObject ? user.toObject() : { ...user });
   const userIdStr = (rawUser._id || rawUser.id)?.toString();
 
   if (userIdStr && mongoose.Types.ObjectId.isValid(userIdStr)) {
@@ -433,6 +442,8 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
     };
   }
 
+  const hasCoinTraderRole = eligibleRoleTags.some(r => r.role === 'coin_trader');
+
   rawUser.roleTag = {
     currentRole: userRoleTag || null,
     currentRoleImage: roleImageUrl || '',
@@ -440,7 +451,7 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
     eligibleRoles: eligibleRoleTags.map(r => r.role),
     hostRoleImage,
     agencyRoleImage,
-    coinTraderRoleImage,
+    coinTraderRoleImage: hasCoinTraderRole ? coinTraderRoleImage : '',
     csRoleImage,
     customerServiceRoleImage: csRoleImage,
     bdRoleImage,

@@ -15,6 +15,7 @@ import AppLogger from '../../api/loaders/logger';
 import { ensureUserReferralCode, getReferralDeepLink } from '../../utils/referral';
 import { resolveCountryFromSignals, isoFromDialCode } from '../../utils/phoneCountry';
 import OtpDeliveryService, { OtpChannel } from './OtpDeliveryService';
+import { normalizeCoinSellerFlags } from '../../utils/activeStorePopulate';
 import admin from 'firebase-admin';
 
 
@@ -231,7 +232,7 @@ export class AuthenticationService {
 
         const roleObj = user.adminRoleId && typeof user.adminRoleId === 'object' ? user.adminRoleId : null;
 
-        const userObj: any = (user as any).toObject ? (user as any).toObject() : user;
+        const userObj: any = normalizeCoinSellerFlags((user as any).toObject ? (user as any).toObject() : user);
         delete userObj.password;
 
         const enhancedUser = {
@@ -343,7 +344,7 @@ export class AuthenticationService {
             token,
             isNewUser: true,
             user: {
-                ...user.toObject(),
+                ...normalizeCoinSellerFlags(user.toObject()),
                 referralCode,
                 followersCount,
                 followingCount
@@ -401,7 +402,7 @@ export class AuthenticationService {
         const followingCount = await Follow.countDocuments({ followerId: user._id, status: 'accepted' });
         const { referralCode } = await ensureUserReferralCode(user);
 
-        const userObj: any = user.toObject();
+        const userObj: any = normalizeCoinSellerFlags(user.toObject());
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
         if (typeof userObj.coins === 'number') userObj.coins = Math.round(userObj.coins);
 
@@ -444,7 +445,7 @@ export class AuthenticationService {
         const followersCount = await Follow.countDocuments({ followingId: user._id, status: 'accepted' });
         const followingCount = await Follow.countDocuments({ followerId: user._id, status: 'accepted' });
 
-        const userObj: any = user.toObject();
+        const userObj: any = normalizeCoinSellerFlags(user.toObject());
         if (typeof userObj.beans === 'number') {
             userObj.beans = Math.round(userObj.beans);
         }
@@ -677,7 +678,7 @@ export class AuthenticationService {
         const { referralCode } = await ensureUserReferralCode(user);
         const deepLink = await getReferralDeepLink(referralCode);
 
-        const userObj: any = user.toObject();
+        const userObj: any = normalizeCoinSellerFlags(user.toObject());
         if (typeof userObj.beans === 'number') {
             userObj.beans = Math.round(userObj.beans);
         }
@@ -812,7 +813,7 @@ export class AuthenticationService {
         const { referralCode: userRefCode } = await ensureUserReferralCode(user);
         const deepLink = await getReferralDeepLink(userRefCode);
 
-        const userObj: any = user.toObject();
+        const userObj: any = normalizeCoinSellerFlags(user.toObject());
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
         if (typeof userObj.coins === 'number') userObj.coins = Math.round(userObj.coins);
 
@@ -1181,7 +1182,7 @@ export class AuthenticationService {
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...user.toObject(),
+                ...normalizeCoinSellerFlags(user.toObject()),
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
@@ -1382,7 +1383,7 @@ export class AuthenticationService {
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...user.toObject(),
+                ...normalizeCoinSellerFlags(user.toObject()),
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
@@ -1559,7 +1560,7 @@ export class AuthenticationService {
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...user.toObject(),
+                ...normalizeCoinSellerFlags(user.toObject()),
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,

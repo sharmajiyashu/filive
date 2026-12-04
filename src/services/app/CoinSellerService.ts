@@ -405,6 +405,9 @@ export class CoinSellerService {
       .populate('coinSellerPaymentMethods.qrCode')
       .populate({ path: 'activeFrame', populate: { path: 'media' } });
     if (!seller) throw new Error('Seller not found');
+    if (!seller.isCoinseller && (seller.coinSellerCoins || 0) <= 0) {
+      throw new Error('You are not authorized as a coin seller');
+    }
 
     const sinceDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
@@ -507,6 +510,8 @@ export class CoinSellerService {
     return {
       userId: seller.userId,
       name: seller.name,
+      isCoinseller: Boolean(seller.isCoinseller),
+      isCoinsellerActive: Boolean(seller.isCoinseller && seller.isCoinsellerActive !== false),
       mobile: seller.mobile,
       whatsapp: seller.whatsapp,
       countryCode: (seller.countryId as any)?.code || seller.country || null,
@@ -1201,6 +1206,8 @@ export class CoinSellerService {
     return {
       userId: seller.userId,
       name: seller.name,
+      isCoinseller: Boolean(seller.isCoinseller),
+      isCoinsellerActive: Boolean(seller.isCoinseller && seller.isCoinsellerActive !== false),
       whatsapp: seller.whatsapp,
       whatsappCountryCode: seller.whatsappCountryCode || (prefix ? `+${prefix}` : null),
       mobile: seller.mobile,
@@ -1414,6 +1421,9 @@ export class CoinSellerService {
       .populate({ path: 'activeFrame', populate: { path: 'media' } });
 
     if (!seller) throw new Error('Seller not found');
+    if (!seller.isCoinseller && (seller.coinSellerCoins || 0) <= 0) {
+      throw new Error('You are not authorized as a coin seller');
+    }
 
     const countryObj = await resolveCountryObject(seller);
     const countryCode = countryFilter || seller.coinSellerPaymentMethods?.country || countryObj?.code || seller.country || 'IN';

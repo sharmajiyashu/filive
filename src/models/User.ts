@@ -242,7 +242,7 @@ const UserSchema: Schema = new Schema(
     isCustomerService: { type: Boolean, default: false },
     isCs: { type: Boolean, default: false },
     isCoinseller: { type: Boolean, default: false },
-    isCoinsellerActive: { type: Boolean, default: true },
+    isCoinsellerActive: { type: Boolean, default: false },
     coinSellerCoins: { type: Number, default: 0 },
     securityDeposit: { type: Number, default: 0 },
     coinsellerJoinedAt: { type: Date },

@@ -758,9 +758,13 @@ export class UserService {
     if (updateData.isCoinseller !== undefined) {
       const isCs = updateData.isCoinseller === true || updateData.isCoinseller === 'true';
       user.isCoinseller = isCs;
-      if (isCs && !user.coinsellerJoinedAt) { user.coinsellerJoinedAt = new Date(); }
-      if (isCs && user.isCoinsellerActive === undefined) {
-        user.isCoinsellerActive = true;
+      if (isCs) {
+        if (!user.coinsellerJoinedAt) { user.coinsellerJoinedAt = new Date(); }
+        if (updateData.isCoinsellerActive === undefined) {
+          user.isCoinsellerActive = true;
+        }
+      } else {
+        user.isCoinsellerActive = false;
       }
     }
 
@@ -1183,6 +1187,8 @@ export class UserService {
     if (user.isCoinseller) {
       user.isCoinsellerActive = true;
       if (!user.coinsellerJoinedAt) { user.coinsellerJoinedAt = new Date(); }
+    } else {
+      user.isCoinsellerActive = false;
     }
     await user.save();
     return user;
@@ -1220,6 +1226,8 @@ export class UserService {
     if (isCoinseller) {
       user.isCoinsellerActive = true;
       if (!user.coinsellerJoinedAt) { user.coinsellerJoinedAt = new Date(); }
+    } else {
+      user.isCoinsellerActive = false;
     }
 
     const whatsapp = extras?.whatsapp?.trim();
