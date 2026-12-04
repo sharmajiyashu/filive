@@ -399,7 +399,7 @@ export class CoinSellerService {
     const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
 
     const seller = await User.findById(sellerId)
-      .select('userId name coins coinSellerCoins beans mobile whatsapp country countryId profileImage coinSellerPaymentMethods securityDeposit activeFrame')
+      .select('userId name coins coinSellerCoins beans mobile whatsapp country countryId profileImage coinSellerPaymentMethods securityDeposit activeFrame isCoinseller isCoinsellerActive selectedRoleTag isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency')
       .populate('profileImage')
       .populate('countryId')
       .populate('coinSellerPaymentMethods.qrCode')
@@ -1008,7 +1008,7 @@ export class CoinSellerService {
     }
 
     const allSellers = await User.find(query)
-      .select('_id userId name profileImage mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds coinSellerCoins coinSellerPaymentMethods createdAt activeFrame')
+      .select('_id userId name profileImage mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds coinSellerCoins coinSellerPaymentMethods createdAt activeFrame isCoinseller isCoinsellerActive selectedRoleTag isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency')
       .populate('profileImage')
       .populate('countryId')
       .populate('coinsellerCountryIds')
@@ -1406,7 +1406,7 @@ export class CoinSellerService {
     }
 
     const seller = await User.findOne(query)
-      .select('userId name mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds profileImage isOnline lastActiveAt isCoinseller coinsellerCategory coinSellerCoins coinSellerPaymentMethods coinsellerJoinedAt createdAt activeFrame')
+      .select('userId name mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds profileImage isOnline lastActiveAt isCoinseller isCoinsellerActive selectedRoleTag isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency coinsellerCategory coinSellerCoins coinSellerPaymentMethods coinsellerJoinedAt createdAt activeFrame')
       .populate('profileImage')
       .populate('coinSellerPaymentMethods.qrCode')
       .populate('countryId')

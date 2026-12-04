@@ -437,7 +437,7 @@ export class CoinsellerRankingService {
 
     // 2. Fetch Sellers
     const sellers = await User.find(baseQuery)
-      .select('_id userId name profileImage mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds coinSellerCoins coinsellerCategory coinsellerJoinedAt coinsellerRankingExcluded coinsellerRankingExcludeReason isOnline createdAt activeFrame')
+      .select('_id userId name profileImage mobile whatsapp whatsappCountryCode country countryId coinsellerCountries coinsellerCountryIds coinSellerCoins coinsellerCategory coinsellerJoinedAt coinsellerRankingExcluded coinsellerRankingExcludeReason isOnline createdAt activeFrame isCoinseller isCoinsellerActive selectedRoleTag isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency')
       .populate('profileImage')
       .populate('countryId')
       .populate('coinsellerCountryIds')

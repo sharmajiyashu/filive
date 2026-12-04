@@ -2270,7 +2270,7 @@ export class LiveStreamService {
 
     if (currentUserId) {
       const me = await User.findById(currentUserId)
-        .select('name userId profileImage bio isPremium activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins')
+        .select('name userId profileImage bio isPremium activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins isCoinseller isCoinsellerActive isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency selectedRoleTag')
         .populate('profileImage')
         .populate([...ACTIVE_STORE_POPULATE] as any);
       const meFormatted = await formatUserActiveStoreItems(me, true);

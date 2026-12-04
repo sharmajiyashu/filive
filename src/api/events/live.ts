@@ -68,7 +68,7 @@ export default (socket: AuthenticatedSocket, io: Server) => {
 
       AppLogger.info(`[Socket Event: join_room/join_live] Fetching User details for presence broadcast. userId=${userId}`);
       const userObj = await User.findById(userId)
-        .select('name userId profileImage bio location isPremium gender country activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins isCoinseller isBd isAgency isBecomeHost isAgencyHost userRole agency ownedAgency')
+        .select('name userId profileImage bio location isPremium gender country activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins isCoinseller isCoinsellerActive isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency selectedRoleTag')
         .populate('profileImage')
         .populate([...ACTIVE_STORE_POPULATE] as any);
 
@@ -297,7 +297,7 @@ export default (socket: AuthenticatedSocket, io: Server) => {
 
       AppLogger.info(`[Socket Event: comment] Fetching user details for comment. userId=${userId}`);
       const userObj = await User.findById(userId)
-        .select('name userId profileImage bio isPremium activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins isCoinseller isBd isAgency isBecomeHost isAgencyHost userRole agency ownedAgency')
+        .select('name userId profileImage bio isPremium activeFrame activeEntry activeChatBubble activeTheme activeRide wealthCoins charmCoins isCoinseller isCoinsellerActive isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost userRole agency ownedAgency selectedRoleTag')
         .populate('profileImage')
         .populate([...ACTIVE_STORE_POPULATE] as any);
 

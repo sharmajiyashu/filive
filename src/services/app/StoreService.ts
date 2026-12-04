@@ -319,8 +319,11 @@ export class StoreService {
           return t === 'frame' && p.inUse;
         });
 
+        const matchedSelectedRole = userDoc?.selectedRoleTag
+          ? eligibleRoles.find((r: any) => r.role === userDoc.selectedRoleTag)?.role
+          : null;
         const activeRoleTag = (!hasStoreFrameEquipped && userDoc?.selectedRoleTag !== 'none')
-          ? (userDoc?.selectedRoleTag || eligibleRoles[0].role)
+          ? (matchedSelectedRole || eligibleRoles[0].role)
           : null;
 
         const rolePurchasedItems = eligibleRoles.map((r: any) => {

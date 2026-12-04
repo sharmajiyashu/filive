@@ -554,7 +554,7 @@ export class ChatMessageService {
       .limit(limit)
       .populate({
         path: 'senderId',
-        select: 'name email profileImage userRole userId dob activeChatBubble activeFrame activeEntry activeTheme activeRide',
+        select: 'name email profileImage userRole userId dob activeChatBubble activeFrame activeEntry activeTheme activeRide isCoinseller isCoinsellerActive isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost agency ownedAgency selectedRoleTag',
         populate: [{ path: 'profileImage' }, ...ACTIVE_STORE_POPULATE]
       })
       .populate('medias')
@@ -696,7 +696,7 @@ export class ChatMessageService {
     const populatedMessage = await Message.findById(message._id)
       .populate({
         path: 'senderId',
-        select: 'name email profileImage userRole userId dob activeChatBubble activeFrame activeEntry activeTheme activeRide',
+        select: 'name email profileImage userRole userId dob activeChatBubble activeFrame activeEntry activeTheme activeRide isCoinseller isCoinsellerActive isBd isCustomerService isCs isAgency isBecomeHost isAgencyHost agency ownedAgency selectedRoleTag',
         populate: [{ path: 'profileImage' }, ...ACTIVE_STORE_POPULATE]
       })
       .populate('medias')

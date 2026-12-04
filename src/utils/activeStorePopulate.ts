@@ -225,7 +225,7 @@ export async function getEligibleRoleTagsForUser(rawUser: any): Promise<IUserEli
   const hostRoleImage = roleSettings.host_role_image || '';
 
   let isCs = Boolean(rawUser.isCustomerService || rawUser.isCs || (rawUser as any).isBd || rawUser.userRole === 'customer_service' || rawUser.userRole === 'cs');
-  let isCoinTrader = Boolean(rawUser.isCoinseller || (rawUser as any).isCoinsellerActive || (rawUser as any).role === 'coinseller');
+  let isCoinTrader = Boolean((rawUser.isCoinseller || (rawUser as any).role === 'coinseller') && (rawUser as any).isCoinsellerActive !== false);
   let isAgency = Boolean(rawUser.ownedAgency || rawUser.agency || rawUser.isAgency || (rawUser as any).isAgencyOwner);
   let isHost = Boolean(rawUser.isBecomeHost || rawUser.isAgencyHost || rawUser.userRole === 'host');
 
@@ -436,7 +436,7 @@ export async function formatUserActiveStoreItems(user: any, includePurchasedList
   rawUser.roleTag = {
     currentRole: userRoleTag || null,
     currentRoleImage: roleImageUrl || '',
-    selectedRoleTag: rawUser.selectedRoleTag || null,
+    selectedRoleTag: rawUser.selectedRoleTag === 'none' ? 'none' : (userRoleTag || null),
     eligibleRoles: eligibleRoleTags.map(r => r.role),
     hostRoleImage,
     agencyRoleImage,
