@@ -4,7 +4,7 @@ import User from '../../models/User';
 import { BannedDevice } from '../../models/BannedDevice';
 import AgencyHost from '../../models/AgencyHost';
 import Agency from '../../models/Agency';
-import CoinHistory from '../../models/CoinHistory';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES, buildCoinsellerSalesMatch } from '../../models/CoinHistory';
 import Country from '../../models/Country';
 import Follow from '../../models/Follow';
 import UserVisitor from '../../models/UserVisitor';
@@ -1516,16 +1516,7 @@ export class UserService {
     const tradersWithStats = await Promise.all(
       traders.map(async (trader) => {
         const traderIdObj = new mongoose.Types.ObjectId(trader._id.toString());
-        const historyMatch: any = {
-          userId: traderIdObj,
-          amount: { $lt: 0 },
-          $or: [
-            { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-            { wallet: 'coinSellerCoins' },
-            { transferTarget: { $in: ['user', 'coinseller'] } },
-            { paymentGateway: 'CoinSeller' }
-          ]
-        };
+        const historyMatch: any = buildCoinsellerSalesMatch(traderIdObj);
         if (params.startDate || params.endDate) {
           historyMatch.createdAt = {};
           if (params.startDate) historyMatch.createdAt.$gte = new Date(params.startDate);
@@ -1600,7 +1591,8 @@ export class UserService {
     // Strict filter for Coin Trader transactions (ONLY Coin Trader stock/deals, NEVER beans or normal user transactions!)
     const coinTraderFilter: any = {
       userId: userObjectId,
-      wallet: { $ne: 'beans' },
+      wallet: { $nin: ['beans', 'coins'] },
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
       type: {
         $nin: [
           'gift_received',
@@ -1623,10 +1615,12 @@ export class UserService {
       ],
     };
 
+    const traderSalesMatch = buildCoinsellerSalesMatch(userObjectId);
+
     // Aggregate stats strictly from Coin Trader activity
     const [spentAgg, receivedAgg, rechargeAgg, dealsCount, uniqueBuyers] = await Promise.all([
       CoinHistory.aggregate([
-        { $match: { ...coinTraderFilter, amount: { $lt: 0 } } },
+        { $match: traderSalesMatch },
         { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } },
       ]),
       CoinHistory.aggregate([
@@ -1637,12 +1631,8 @@ export class UserService {
         { $match: { ...coinTraderFilter, type: 'recharge', amount: { $gt: 0 } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
-      CoinHistory.countDocuments({ ...coinTraderFilter, amount: { $lt: 0 } }),
-      CoinHistory.distinct('relatedUserId', {
-        ...coinTraderFilter,
-        amount: { $lt: 0 },
-        relatedUserId: { $exists: true, $ne: null, $nin: [userObjectId] },
-      }),
+      CoinHistory.countDocuments(traderSalesMatch),
+      CoinHistory.distinct('relatedUserId', traderSalesMatch),
     ]);
 
     const spentCoins = spentAgg[0]?.total || 0;
@@ -1767,7 +1757,8 @@ export class UserService {
 
     const query: any = {
       userId: { $in: traderIds },
-      wallet: { $ne: 'beans' },
+      wallet: { $nin: ['beans', 'coins'] },
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
       type: {
         $nin: [
           'gift_received',
@@ -1800,8 +1791,21 @@ export class UserService {
       }
     }
 
-    if (params.search) {
-      query.description = new RegExp(params.search, 'i');
+    if (params.search && params.search.trim() !== '') {
+      const escapedSearch = params.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escapedSearch, 'i');
+      query.$and = [
+        ...(query.$and || []),
+        {
+          $or: [
+            { description: searchRegex },
+            { transactionId: searchRegex },
+            { razorpayOrderId: searchRegex },
+            { razorpayPaymentId: searchRegex },
+            { receipt: searchRegex },
+          ],
+        },
+      ];
     }
 
     const [total, addedAgg, deductedAgg, items] = await Promise.all([

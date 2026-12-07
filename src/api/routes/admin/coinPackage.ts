@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
+import mongoose from 'mongoose';
 import CoinPackage from '../../../models/CoinPackage';
-import CoinHistory from '../../../models/CoinHistory';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../../models/CoinHistory';
 import { ResponseWrapper } from '../../responseWrapper';
 import { adminAuthMiddleware } from '../../middleware/adminAuthMiddleware';
 
@@ -28,9 +29,10 @@ export default (router: Router) => {
       const now = new Date();
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-      // Aggregate all recharge transactions for current month
+      // Aggregate all completed recharge transactions for current month
       const monthlyRechargeHistory = await CoinHistory.find({
         type: 'recharge',
+        status: { $nin: NON_COMPLETED_COIN_STATUSES },
         createdAt: { $gte: startOfMonth },
       });
 
@@ -130,27 +132,49 @@ export default (router: Router) => {
       const page = parseInt(req.query.page?.toString() || '1');
       const limit = parseInt(req.query.limit?.toString() || '10');
       const search = req.query.search?.toString();
-      const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay'
+      const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay', 'cashfree'
+      const status = req.query.status?.toString();
 
       const query: any = { type: 'recharge' };
 
-      // Gateway filter
-      if (gateway === 'razorpay') {
-        query.$or = [
-          { description: /razorpay/i },
-          { transactionId: /^pay_/i }
-        ];
-      } else if (gateway === 'pandapay') {
-        query.$or = [
-          { description: /pandapay/i },
-          { transactionId: /^PANDA_/i }
-        ];
+      if (status && status !== 'all') {
+        query.status = status;
       }
 
-      // Search filter
-      if (search) {
-        const searchRegex = new RegExp(search, 'i');
-        const numSearch = Number(search);
+      // Gateway filter
+      if (gateway && gateway !== 'all') {
+        const gwLower = gateway.toLowerCase();
+        if (gwLower === 'razorpay') {
+          query.$or = [
+            { paymentGateway: /razorpay/i },
+            { description: /razorpay/i },
+            { razorpayOrderId: { $exists: true, $ne: null } },
+            { transactionId: /^(pay|order)_/i },
+          ];
+        } else if (gwLower === 'pandapay') {
+          query.$or = [
+            { paymentGateway: /pandapay/i },
+            { description: /pandapay/i },
+            { transactionId: /^PANDA_/i },
+          ];
+        } else if (gwLower === 'cashfree') {
+          query.$or = [
+            { paymentGateway: /cashfree/i },
+            { description: /cashfree/i },
+            { transactionId: /^CF_/i },
+          ];
+        } else {
+          const escapedGw = gateway.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          query.paymentGateway = new RegExp(escapedGw, 'i');
+        }
+      }
+
+      // Search filter (Transaction ID, Razorpay Payment/Order ID, Receipt, Description, or User)
+      if (search && search.trim() !== '') {
+        const trimmedSearch = search.trim();
+        const escapedSearch = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const searchRegex = new RegExp(escapedSearch, 'i');
+        const numSearch = Number(trimmedSearch);
 
         // Find matching users first
         const User = (await import('../../../models/User')).default;
@@ -158,6 +182,7 @@ export default (router: Router) => {
           $or: [
             { name: searchRegex },
             { email: searchRegex },
+            { mobile: searchRegex },
             ...(!isNaN(numSearch) ? [{ userId: numSearch }] : [])
           ]
         }).select('_id');
@@ -165,9 +190,19 @@ export default (router: Router) => {
 
         const searchConditions: any[] = [
           { transactionId: searchRegex },
+          { razorpayOrderId: searchRegex },
+          { razorpayPaymentId: searchRegex },
+          { receipt: searchRegex },
           { description: searchRegex },
-          { userId: { $in: matchingUserIds } }
         ];
+
+        if (mongoose.Types.ObjectId.isValid(trimmedSearch)) {
+          searchConditions.push({ _id: new mongoose.Types.ObjectId(trimmedSearch) });
+        }
+
+        if (matchingUserIds.length > 0) {
+          searchConditions.push({ userId: { $in: matchingUserIds } });
+        }
 
         if (query.$or) {
           query.$and = [

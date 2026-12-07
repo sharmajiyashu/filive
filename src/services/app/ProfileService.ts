@@ -24,6 +24,7 @@ import { ACTIVE_STORE_POPULATE, formatUserActiveStoreItems } from '../../utils/a
 import { resolveCountryFromSignals } from '../../utils/phoneCountry';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { isHostInRoom } from '../../utils/roomPresence';
+import { AppSettingService } from '../common/AppSettingService';
 
 @Service()
 export class ProfileService {
@@ -187,8 +188,42 @@ export class ProfileService {
       isHostInRoom(userId, activeParty.channelName);
     const resolvedPartyRoom = isPartyActive ? activeParty : null;
 
+    const isFemale = String(profile.gender || '').trim().toLowerCase() === 'female';
+    const appSettingService = Container.get(AppSettingService);
+    const tierResolution = await appSettingService.resolveCallPricesForUser(
+      charmLevelNum,
+      Number(profile.voiceCallPrice ?? profile.audioCallChargePerMinute ?? 0),
+      Number(profile.videoCallPrice ?? profile.videoCallChargePerMinute ?? 0)
+    );
+    const resolvedVoiceCallPrice = isFemale ? tierResolution.voiceCallPrice : 0;
+    const resolvedVideoCallPrice = isFemale ? tierResolution.videoCallPrice : 0;
+    if (isFemale && (tierResolution.snappedVoice || tierResolution.snappedVideo)) {
+      User.updateOne(
+        { _id: profile._id },
+        {
+          $set: {
+            voiceCallPrice: resolvedVoiceCallPrice,
+            audioCallChargePerMinute: resolvedVoiceCallPrice,
+            videoCallPrice: resolvedVideoCallPrice,
+            videoCallChargePerMinute: resolvedVideoCallPrice,
+          }
+        }
+      ).catch(() => {});
+    }
+
     return {
       ...profileData,
+      canUpdateCallPrice: isFemale,
+      showMyCallPrice: isFemale,
+      showCallPriceOption: isFemale,
+      callPriceTiers: tierResolution.tiers,
+      voiceCallPrice: resolvedVoiceCallPrice,
+      videoCallPrice: resolvedVideoCallPrice,
+      audioCallPrice: resolvedVoiceCallPrice,
+      audioCallChargePerMinute: resolvedVoiceCallPrice,
+      videoCallChargePerMinute: resolvedVideoCallPrice,
+      enableVoiceCall: isFemale ? Boolean(profile.enableVoiceCall) : false,
+      enableVideoCall: isFemale ? Boolean(profile.enableVideoCall) : false,
       referralCode,
       referCode: referralCode,
       deepLink,
@@ -315,23 +350,80 @@ export class ProfileService {
       data.enableVoiceCall !== undefined ||
       data.enableVideoCall !== undefined;
 
+    const effectiveGender = String(data.gender ?? existingUser.gender ?? '').trim().toLowerCase();
+    if (isChangingCallSettings && effectiveGender !== 'female') {
+      throw new Error('Only female users can update voice/video call price or call settings.');
+    }
+
     if (isChangingCallSettings && existingUser.videoVerificationStatus !== 'approved') {
       throw new Error('Face verification is required before you can change voice/video call price or call settings. Please complete face verification first.');
     }
 
-    if (data.enableVoiceCall !== undefined) {
-      data.enableVoiceCall = data.enableVoiceCall === true || data.enableVoiceCall === 'true';
-    }
-    if (data.enableVideoCall !== undefined) {
-      data.enableVideoCall = data.enableVideoCall === true || data.enableVideoCall === 'true';
-    }
-    if (data.voiceCallPrice !== undefined) {
-      data.voiceCallPrice = Number(data.voiceCallPrice);
-      data.audioCallChargePerMinute = data.voiceCallPrice;
-    }
-    if (data.videoCallPrice !== undefined) {
-      data.videoCallPrice = Number(data.videoCallPrice);
-      data.videoCallChargePerMinute = data.videoCallPrice;
+    if (data.gender !== undefined && effectiveGender !== 'female') {
+      data.enableVoiceCall = false;
+      data.enableVideoCall = false;
+      data.voiceCallPrice = 0;
+      data.videoCallPrice = 0;
+      data.audioCallChargePerMinute = 0;
+      data.videoCallChargePerMinute = 0;
+    } else {
+      if (data.enableVoiceCall !== undefined) {
+        data.enableVoiceCall = data.enableVoiceCall === true || data.enableVoiceCall === 'true';
+      }
+      if (data.enableVideoCall !== undefined) {
+        data.enableVideoCall = data.enableVideoCall === true || data.enableVideoCall === 'true';
+      }
+      if (data.voiceCallPrice !== undefined) {
+        data.voiceCallPrice = Number(data.voiceCallPrice);
+        data.audioCallChargePerMinute = data.voiceCallPrice;
+      } else if (data.audioCallChargePerMinute !== undefined) {
+        data.audioCallChargePerMinute = Number(data.audioCallChargePerMinute);
+        data.voiceCallPrice = data.audioCallChargePerMinute;
+      }
+      if (data.videoCallPrice !== undefined) {
+        data.videoCallPrice = Number(data.videoCallPrice);
+        data.videoCallChargePerMinute = data.videoCallPrice;
+      } else if (data.videoCallChargePerMinute !== undefined) {
+        data.videoCallChargePerMinute = Number(data.videoCallChargePerMinute);
+        data.videoCallPrice = data.videoCallChargePerMinute;
+      }
+
+      if (isChangingCallSettings) {
+        const appSettingService = Container.get(AppSettingService);
+        const charmCoinsForTier = existingUser.charmCoins || 0;
+        const cLevelInfo = await this.levelService.getLevelInfoForCoins(charmCoinsForTier, 'charm');
+        const cLevelNum = typeof cLevelInfo?.currentLevel?.levelNumber === 'number' ? cLevelInfo.currentLevel.levelNumber : 0;
+        const resolvedTiers = await appSettingService.resolveCallPricesForUser(
+          cLevelNum,
+          data.voiceCallPrice ?? existingUser.voiceCallPrice ?? existingUser.audioCallChargePerMinute,
+          data.videoCallPrice ?? existingUser.videoCallPrice ?? existingUser.videoCallChargePerMinute
+        );
+        const unlockedAudioSet = new Set(resolvedTiers.unlockedTiers.map((t) => t.audioPrice));
+        const unlockedVideoSet = new Set(resolvedTiers.unlockedTiers.map((t) => t.videoPrice));
+        const allAudioSet = new Set(resolvedTiers.tiers.map((t) => t.audioPrice));
+        const allVideoSet = new Set(resolvedTiers.tiers.map((t) => t.videoPrice));
+
+        if (data.voiceCallPrice !== undefined) {
+          if (unlockedAudioSet.has(data.voiceCallPrice)) {
+            data.audioCallChargePerMinute = data.voiceCallPrice;
+          } else if (allAudioSet.has(data.voiceCallPrice)) {
+            throw new Error('Your current Charm Level does not unlock this audio call price tier yet.');
+          } else {
+            data.voiceCallPrice = resolvedTiers.voiceCallPrice;
+            data.audioCallChargePerMinute = resolvedTiers.voiceCallPrice;
+          }
+        }
+        if (data.videoCallPrice !== undefined) {
+          if (unlockedVideoSet.has(data.videoCallPrice)) {
+            data.videoCallChargePerMinute = data.videoCallPrice;
+          } else if (allVideoSet.has(data.videoCallPrice)) {
+            throw new Error('Your current Charm Level does not unlock this video call price tier yet.');
+          } else {
+            data.videoCallPrice = resolvedTiers.videoCallPrice;
+            data.videoCallChargePerMinute = resolvedTiers.videoCallPrice;
+          }
+        }
+      }
     }
 
     // Support nested updates for preferences if provided in profile update
@@ -510,6 +602,16 @@ export class ProfileService {
     const rewardSetting = await AppSetting.findOne({ key: 'invite_reward_coins' });
     const inviteRewardCoins = rewardSetting ? Number(rewardSetting.value) : 2000;
 
+    const isFemale = String(updatedUser.gender || '').trim().toLowerCase() === 'female';
+    const appSettingSvc = Container.get(AppSettingService);
+    const tierRes = await appSettingSvc.resolveCallPricesForUser(
+      charmLevelNum,
+      Number(updatedUser.voiceCallPrice ?? updatedUser.audioCallChargePerMinute ?? 0),
+      Number(updatedUser.videoCallPrice ?? updatedUser.videoCallChargePerMinute ?? 0)
+    );
+    const resolvedVoiceCallPrice = isFemale ? tierRes.voiceCallPrice : 0;
+    const resolvedVideoCallPrice = isFemale ? tierRes.videoCallPrice : 0;
+
     return {
       profile: {
         ...profileData,
@@ -520,13 +622,17 @@ export class ProfileService {
         inviteRewardCoins,
         beans: updatedUser.beans || 0,
         totalBeans: updatedUser.beans || 0,
-        voiceCallPrice: Number(updatedUser.voiceCallPrice ?? updatedUser.audioCallChargePerMinute ?? 0),
-        videoCallPrice: Number(updatedUser.videoCallPrice ?? updatedUser.videoCallChargePerMinute ?? 0),
-        audioCallPrice: Number(updatedUser.voiceCallPrice ?? updatedUser.audioCallChargePerMinute ?? 0),
-        audioCallChargePerMinute: Number(updatedUser.voiceCallPrice ?? updatedUser.audioCallChargePerMinute ?? 0),
-        videoCallChargePerMinute: Number(updatedUser.videoCallPrice ?? updatedUser.videoCallChargePerMinute ?? 0),
-        enableVoiceCall: updatedUser.enableVoiceCall ?? true,
-        enableVideoCall: updatedUser.enableVideoCall ?? true,
+        canUpdateCallPrice: isFemale,
+        showMyCallPrice: isFemale,
+        showCallPriceOption: isFemale,
+        callPriceTiers: tierRes.tiers,
+        voiceCallPrice: resolvedVoiceCallPrice,
+        videoCallPrice: resolvedVideoCallPrice,
+        audioCallPrice: resolvedVoiceCallPrice,
+        audioCallChargePerMinute: resolvedVoiceCallPrice,
+        videoCallChargePerMinute: resolvedVideoCallPrice,
+        enableVoiceCall: isFemale ? Boolean(updatedUser.enableVoiceCall) : false,
+        enableVideoCall: isFemale ? Boolean(updatedUser.enableVideoCall) : false,
         followersCount,
         followingCount,
         friendsCount,

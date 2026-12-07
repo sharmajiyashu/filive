@@ -11,6 +11,7 @@ import User from '../../models/User';
 import { AppSettingService } from '../common/AppSettingService';
 import { AgencyCommissionService } from '../app/AgencyCommissionService';
 import { startOfIstWeek, endOfIstWeek, nextIstWeekday } from '../../utils/istTime';
+import { runInTransaction, isTransactionUnsupportedError } from '../../utils/transaction';
 
 @Service()
 export class AdminAgencyCommissionService {
@@ -617,22 +618,24 @@ export class AdminAgencyCommissionService {
   }
 
   public async executeSettlement(batchId: string, adminUser?: { _id?: any; name?: string }) {
-    const batch = await AgencySettlementBatch.findOne({ batchId });
-    if (!batch) throw new Error(`Batch ${batchId} not found`);
-    if (batch.status === 'settled') throw new Error(`Batch ${batchId} has already been settled`);
+    const { batchStatus, successCount, failCount } = await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+      const batchQuery = AgencySettlementBatch.findOne({ batchId });
+      if (session) batchQuery.session(session);
+      const batch = await batchQuery;
+      if (!batch) throw new Error(`Batch ${batchId} not found`);
+      if (batch.status === 'settled') throw new Error(`Batch ${batchId} has already been settled`);
 
-    const session = await mongoose.startSession();
-    session.startTransaction();
+      let settledCount = 0;
+      let failedCount = 0;
 
-    let successCount = 0;
-    let failCount = 0;
-
-    try {
       for (const item of batch.items) {
         if (item.status === 'settled') continue; // Idempotent: never double credit
 
         try {
-          const agency = await Agency.findById(item.agencyId).session(session);
+          const agencyQuery = Agency.findById(item.agencyId);
+          if (session) agencyQuery.session(session);
+          const agency = await agencyQuery;
           if (!agency) throw new Error('Agency not found');
           if (agency.isFrozen) throw new Error('Agency is frozen');
           if (agency.isCommissionHeld) throw new Error('Agency commission is on hold');
@@ -645,7 +648,7 @@ export class AdminAgencyCommissionService {
             await User.findByIdAndUpdate(
               agency.creatorId,
               { $inc: { beans: creditAmount } },
-              { session }
+              sessionOpt
             );
 
             // Record atomic CoinHistory ledger
@@ -660,7 +663,7 @@ export class AdminAgencyCommissionService {
                   description: `Weekly Agency Commission (${item.commissionRate}%) for '${agency.name}' (${batch.batchId})`,
                 },
               ],
-              { session }
+              sessionOpt
             );
           }
 
@@ -668,53 +671,55 @@ export class AdminAgencyCommissionService {
           await AgencyCommissionAdjustment.updateMany(
             { agencyId: agency._id, status: 'pending' },
             { $set: { status: 'applied', batchId: batch.batchId } },
-            { session }
+            sessionOpt
           );
 
           // Update agency tracking
           agency.lastSettlementDate = new Date();
           agency.pendingCommission = 0;
-          await agency.save({ session });
+          await agency.save(sessionOpt);
 
           item.status = 'settled';
           item.walletTransactionId = txId;
           item.settledAt = new Date();
           item.failureReason = undefined;
-          successCount++;
+          settledCount++;
         } catch (itemErr: any) {
+          if (isTransactionUnsupportedError(itemErr)) {
+            throw itemErr;
+          }
           item.status = 'failed';
           item.failureReason = itemErr.message;
           item.retryCount = (item.retryCount || 0) + 1;
-          failCount++;
+          failedCount++;
         }
       }
 
-      batch.status = failCount === 0 ? 'settled' : 'partially_settled';
+      batch.status = failedCount === 0 ? 'settled' : 'partially_settled';
       batch.settledAt = new Date();
-      await batch.save({ session });
-
-      await session.commitTransaction();
-
-      await AgencyCommissionAuditLog.create({
-        action: 'batch_settled',
-        adminId: adminUser?._id,
-        adminName: adminUser?.name || 'Admin',
-        targetId: batchId,
-        reason: `Settled batch ${batchId}: ${successCount} successful, ${failCount} failed`,
-      });
+      await batch.save(sessionOpt);
 
       return {
-        batchId,
-        status: batch.status,
-        successCount,
-        failCount,
+        batchStatus: batch.status,
+        successCount: settledCount,
+        failCount: failedCount,
       };
-    } catch (err: any) {
-      await session.abortTransaction();
-      throw err;
-    } finally {
-      session.endSession();
-    }
+    });
+
+    await AgencyCommissionAuditLog.create({
+      action: 'batch_settled',
+      adminId: adminUser?._id,
+      adminName: adminUser?.name || 'Admin',
+      targetId: batchId,
+      reason: `Settled batch ${batchId}: ${successCount} successful, ${failCount} failed`,
+    });
+
+    return {
+      batchId,
+      status: batchStatus,
+      successCount,
+      failCount,
+    };
   }
 
   public async retrySettlementItem(

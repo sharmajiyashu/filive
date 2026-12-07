@@ -104,6 +104,17 @@ export default (socket: AuthenticatedSocket, io: Server) => {
       socket.emit('live_joined', joinedResponse);
       socket.emit('room_joined', joinedResponse);
 
+      if (liveStream?.currentMusic && liveStream.currentMusic.musicUrl) {
+        const musicEvt = liveStream.currentMusic.isPlaying ? 'music_playing' : 'music_paused';
+        socket.emit(musicEvt, {
+          success: true,
+          type: musicEvt,
+          channelName: liveStream.channelName || channelName,
+          ...liveStream.currentMusic,
+          currentMusic: liveStream.currentMusic,
+        });
+      }
+
       const payload = {
         success: true,
         type: 'viewer_joined',
@@ -372,23 +383,82 @@ export default (socket: AuthenticatedSocket, io: Server) => {
   socket.on('room_message', handleComment);
 
   // Handle Music events
-  socket.on('play_music', async (data: { channelName: string; musicUrl: string; musicTitle: string }, callback?: any) => {
+  socket.on('play_music', async (data: { channelName: string; musicUrl: string; musicTitle?: string; musicId?: string; artist?: string; positionMs?: number }, callback?: any) => {
     try {
       AppLogger.info(`[Socket Event: play_music] Entered. userId=${userId}`);
-      const { channelName, musicUrl, musicTitle } = data || {};
+      const { channelName, musicUrl, musicTitle, musicId, artist, positionMs } = data || {};
       if (!channelName || !musicUrl) {
         emitSocketError(socket, 'play_music', 'channelName and musicUrl are required', 'Validation failed', 'VALIDATION_FAILED', callback);
         return;
       }
-      const payload = { success: true, type: 'music_playing', musicUrl, musicTitle, senderId: userId };
-      io.to(`live_${channelName}`).to(`room_${channelName}`).emit('music_playing', payload);
+      const formatted = await liveStreamService.updateRoomMusicState(userId, channelName, 'play', {
+        musicId,
+        musicUrl,
+        musicTitle,
+        artist,
+        positionMs,
+      });
       if (typeof callback === 'function') {
-        callback({ success: true, type: 'SUCCESS', event: 'play_music', data: payload });
+        callback({ success: true, type: 'SUCCESS', event: 'play_music', data: { success: true, type: 'music_playing', channelName, ...(formatted || {}), currentMusic: formatted, senderId: userId } });
       }
-      AppLogger.info(`[Socket Event: play_music] Broadcasted music_playing to rooms live_${channelName} and room_${channelName}`);
+      AppLogger.info(`[Socket Event: play_music] Persisted and broadcasted music_playing for channel=${channelName}`);
     } catch (error: any) {
       AppLogger.error(`[Socket Event: play_music] Error for user ${userId}: ${error.message}`);
       emitSocketError(socket, 'play_music', error, 'Failed to play music', undefined, callback);
+    }
+  });
+
+  socket.on('pause_music', async (data: { channelName: string; positionMs?: number }, callback?: any) => {
+    try {
+      AppLogger.info(`[Socket Event: pause_music] Entered. userId=${userId}`);
+      const { channelName, positionMs } = data || {};
+      if (!channelName) {
+        emitSocketError(socket, 'pause_music', 'channelName is required', 'Validation failed', 'VALIDATION_FAILED', callback);
+        return;
+      }
+      const formatted = await liveStreamService.updateRoomMusicState(userId, channelName, 'pause', { positionMs });
+      if (typeof callback === 'function') {
+        callback({ success: true, type: 'SUCCESS', event: 'pause_music', data: { success: true, type: 'music_paused', channelName, ...(formatted || {}), currentMusic: formatted, senderId: userId } });
+      }
+    } catch (error: any) {
+      AppLogger.error(`[Socket Event: pause_music] Error for user ${userId}: ${error.message}`);
+      emitSocketError(socket, 'pause_music', error, 'Failed to pause music', undefined, callback);
+    }
+  });
+
+  socket.on('resume_music', async (data: { channelName: string; positionMs?: number }, callback?: any) => {
+    try {
+      AppLogger.info(`[Socket Event: resume_music] Entered. userId=${userId}`);
+      const { channelName, positionMs } = data || {};
+      if (!channelName) {
+        emitSocketError(socket, 'resume_music', 'channelName is required', 'Validation failed', 'VALIDATION_FAILED', callback);
+        return;
+      }
+      const formatted = await liveStreamService.updateRoomMusicState(userId, channelName, 'resume', { positionMs });
+      if (typeof callback === 'function') {
+        callback({ success: true, type: 'SUCCESS', event: 'resume_music', data: { success: true, type: 'music_resumed', channelName, ...(formatted || {}), currentMusic: formatted, senderId: userId } });
+      }
+    } catch (error: any) {
+      AppLogger.error(`[Socket Event: resume_music] Error for user ${userId}: ${error.message}`);
+      emitSocketError(socket, 'resume_music', error, 'Failed to resume music', undefined, callback);
+    }
+  });
+
+  socket.on('seek_music', async (data: { channelName: string; positionMs: number }, callback?: any) => {
+    try {
+      AppLogger.info(`[Socket Event: seek_music] Entered. userId=${userId}`);
+      const { channelName, positionMs } = data || {};
+      if (!channelName) {
+        emitSocketError(socket, 'seek_music', 'channelName is required', 'Validation failed', 'VALIDATION_FAILED', callback);
+        return;
+      }
+      const formatted = await liveStreamService.updateRoomMusicState(userId, channelName, 'seek', { positionMs });
+      if (typeof callback === 'function') {
+        callback({ success: true, type: 'SUCCESS', event: 'seek_music', data: { success: true, type: 'music_playing', channelName, ...(formatted || {}), currentMusic: formatted, senderId: userId } });
+      }
+    } catch (error: any) {
+      AppLogger.error(`[Socket Event: seek_music] Error for user ${userId}: ${error.message}`);
+      emitSocketError(socket, 'seek_music', error, 'Failed to seek music', undefined, callback);
     }
   });
 
@@ -400,12 +470,12 @@ export default (socket: AuthenticatedSocket, io: Server) => {
         emitSocketError(socket, 'stop_music', 'channelName is required', 'Validation failed', 'VALIDATION_FAILED', callback);
         return;
       }
-      const payload = { success: true, type: 'music_stopped', senderId: userId };
-      io.to(`live_${channelName}`).to(`room_${channelName}`).emit('music_stopped', payload);
+      await liveStreamService.updateRoomMusicState(userId, channelName, 'stop');
+      const payload = { success: true, type: 'music_stopped', channelName, senderId: userId, currentMusic: null };
       if (typeof callback === 'function') {
         callback({ success: true, type: 'SUCCESS', event: 'stop_music', data: payload });
       }
-      AppLogger.info(`[Socket Event: stop_music] Broadcasted music_stopped to rooms live_${channelName} and room_${channelName}`);
+      AppLogger.info(`[Socket Event: stop_music] Persisted and broadcasted music_stopped for channel=${channelName}`);
     } catch (error: any) {
       AppLogger.error(`[Socket Event: stop_music] Error for user ${userId}: ${error.message}`);
       emitSocketError(socket, 'stop_music', error, 'Failed to stop music', undefined, callback);

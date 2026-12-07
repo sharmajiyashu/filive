@@ -22,6 +22,7 @@ import { withDefaultAlbum } from './profileDefaults';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { resolveCountryUserFilter } from '../../utils/countryFilter';
 import { isHostInRoom } from '../../utils/roomPresence';
+import { AppSettingService } from '../common/AppSettingService';
 
 @Service()
 export class UserService {
@@ -217,8 +218,9 @@ export class UserService {
       const isBusy = isOnline && busyUserSet.has(uid);
       const status = !isOnline ? 'offline' : (isLive ? 'live' : (isBusy ? 'busy' : 'online'));
       const refCode = uObj.referralCode || uObj.referCode || (uObj.userId ? `REF${uObj.userId}` : undefined);
-      const voiceCallPrice = Number(uObj.voiceCallPrice || uObj.audioCallChargePerMinute || 0);
-      const videoCallPrice = Number(uObj.videoCallPrice || uObj.videoCallChargePerMinute || 0);
+      const isFemale = String(uObj.gender || '').trim().toLowerCase() === 'female';
+      const voiceCallPrice = isFemale ? Number(uObj.voiceCallPrice || uObj.audioCallChargePerMinute || 0) : 0;
+      const videoCallPrice = isFemale ? Number(uObj.videoCallPrice || uObj.videoCallChargePerMinute || 0) : 0;
       const wealthCoins = uObj.wealthCoins !== undefined ? Number(uObj.wealthCoins) : Number(uObj.coins || 0);
       const charmCoins = Number(uObj.charmCoins || 0);
       const richLevelInfo = await this.levelService.getLevelInfoForCoins(wealthCoins, 'rich');
@@ -231,6 +233,11 @@ export class UserService {
         isBusy,
         isLive,
         status,
+        canUpdateCallPrice: isFemale,
+        showMyCallPrice: isFemale,
+        showCallPriceOption: isFemale,
+        enableVoiceCall: isFemale ? Boolean(uObj.enableVoiceCall) : false,
+        enableVideoCall: isFemale ? Boolean(uObj.enableVideoCall) : false,
         voiceCallPrice,
         videoCallPrice,
         audioCallPrice: voiceCallPrice,
@@ -576,10 +583,21 @@ export class UserService {
     const userObj = await attachUserCountryAndAge((formattedUser || user.toObject()));
     userObj.album = await withDefaultAlbum(userObj.album);
 
-    const voiceCallPrice = Number(userObj.voiceCallPrice ?? userObj.audioCallChargePerMinute ?? 0);
-    const videoCallPrice = Number(userObj.videoCallPrice ?? userObj.videoCallChargePerMinute ?? 0);
-    const enableVoiceCall = userObj.enableVoiceCall !== undefined ? !!userObj.enableVoiceCall : true;
-    const enableVideoCall = userObj.enableVideoCall !== undefined ? !!userObj.enableVideoCall : true;
+    const isFemale = String(userObj.gender || '').trim().toLowerCase() === 'female';
+    let voiceCallPrice = isFemale ? Number(userObj.voiceCallPrice ?? userObj.audioCallChargePerMinute ?? 0) : 0;
+    let videoCallPrice = isFemale ? Number(userObj.videoCallPrice ?? userObj.videoCallChargePerMinute ?? 0) : 0;
+    if (isFemale) {
+      const appSettingService = Container.get(AppSettingService);
+      const tierRes = await appSettingService.resolveCallPricesForUser(
+        charmLevelNum,
+        voiceCallPrice,
+        videoCallPrice
+      );
+      voiceCallPrice = tierRes.voiceCallPrice;
+      videoCallPrice = tierRes.videoCallPrice;
+    }
+    const enableVoiceCall = isFemale ? (userObj.enableVoiceCall !== undefined ? !!userObj.enableVoiceCall : false) : false;
+    const enableVideoCall = isFemale ? (userObj.enableVideoCall !== undefined ? !!userObj.enableVideoCall : false) : false;
 
     return {
       user: {
@@ -590,6 +608,9 @@ export class UserService {
         isBusy,
         status: userStatus,
         weeklyRank,
+        canUpdateCallPrice: isFemale,
+        showMyCallPrice: isFemale,
+        showCallPriceOption: isFemale,
         voiceCallPrice,
         videoCallPrice,
         audioCallPrice: voiceCallPrice,
@@ -634,6 +655,9 @@ export class UserService {
       height: userObj.height || '',
       weight: userObj.weight || '',
       maritalStatus: userObj.maritalStatus || '',
+      canUpdateCallPrice: isFemale,
+      showMyCallPrice: isFemale,
+      showCallPriceOption: isFemale,
       voiceCallPrice,
       videoCallPrice,
       audioCallPrice: voiceCallPrice,

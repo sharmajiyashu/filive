@@ -33,6 +33,18 @@ export interface IRoom extends Document {
   maxSeats?: number;
   announcement?: string;
   roomTheme?: mongoose.Types.ObjectId;
+  currentMusic?: {
+    musicId?: string;
+    musicUrl: string;
+    musicTitle: string;
+    artist?: string;
+    isPlaying: boolean;
+    startedAt: Date;
+    pausedAt?: Date | null;
+    positionMs?: number;
+    startedBy: string;
+    startedByName?: string;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -70,6 +82,21 @@ const RoomSchema: Schema = new Schema(
     commentCount: { type: Number, default: 0 },
     totalGiftRevenue: { type: Number, default: 0 },
     roomFollowerCount: { type: Number, default: 0 },
+    currentMusic: {
+      type: {
+        musicId: { type: String },
+        musicUrl: { type: String, required: true },
+        musicTitle: { type: String, default: '' },
+        artist: { type: String, default: '' },
+        isPlaying: { type: Boolean, default: true },
+        startedAt: { type: Date, default: Date.now },
+        pausedAt: { type: Date, default: null },
+        positionMs: { type: Number, default: 0 },
+        startedBy: { type: String, default: '' },
+        startedByName: { type: String, default: '' },
+      },
+      default: null,
+    },
   },
   {
     timestamps: true,

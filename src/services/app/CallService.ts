@@ -9,6 +9,7 @@ import { RtcTokenBuilder, RtcRole } from 'agora-token';
 import AppLogger from '../../api/loaders/logger';
 import { AppSettingService } from '../common/AppSettingService';
 import { AgencyCommissionService } from './AgencyCommissionService';
+import { LevelService } from './LevelService';
 import { assertUsersNotBlocked } from '../../utils/blockCheck';
 import { resolveCountryUserFilter } from '../../utils/countryFilter';
 import { attachUserCountryAndAge, resolveCountryObject, ageFromDob } from '../../utils/userLookup';
@@ -81,10 +82,20 @@ export class CallService {
 
   public async getHostCallEarnRates(hostUserId: string) {
     const host = await User.findById(hostUserId)
-      .select('voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute');
+      .select('gender charmCoins beans voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute');
     const feePercent = Number(await this.appSettingService.getSettingValue('call_platform_fee_percent') ?? 10);
-    const voicePrice = Number(host?.voiceCallPrice || host?.audioCallChargePerMinute || 0);
-    const videoPrice = Number(host?.videoCallPrice || host?.videoCallChargePerMinute || 0);
+    const isFemale = String(host?.gender || '').trim().toLowerCase() === 'female';
+    let voicePrice = isFemale ? Number(host?.voiceCallPrice || host?.audioCallChargePerMinute || 0) : 0;
+    let videoPrice = isFemale ? Number(host?.videoCallPrice || host?.videoCallChargePerMinute || 0) : 0;
+    if (isFemale && host) {
+      const levelService = Container.get(LevelService);
+      const charmCoins = Number(host.charmCoins || host.beans || 0);
+      const charmInfo = await levelService.getLevelInfoForCoins(charmCoins, 'charm');
+      const charmLevel = typeof charmInfo?.currentLevel?.levelNumber === 'number' ? charmInfo.currentLevel.levelNumber : 0;
+      const tierRes = await this.appSettingService.resolveCallPricesForUser(charmLevel, voicePrice, videoPrice);
+      voicePrice = tierRes.voiceCallPrice;
+      videoPrice = tierRes.videoCallPrice;
+    }
     const hostEarnPerMin = (price: number) => Math.max(0, price - Math.round((price * feePercent) / 100));
 
     return {

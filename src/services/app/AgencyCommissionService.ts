@@ -21,6 +21,7 @@ import {
   startOfIstDay,
   startOfIstWeek,
 } from '../../utils/istTime';
+import { runInTransaction } from '../../utils/transaction';
 
 export interface GiftEarningInput {
   hostUserId: string;
@@ -585,87 +586,84 @@ export class AgencyCommissionService {
       return { settled: false, amount: 0, message: 'This week has already been settled' };
     }
 
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
     try {
-      const settlement = await AgencySettlement.create([{
-        agencyId: agency._id,
-        ownerUserId: agency.creatorId,
-        amount,
-        commissionRate: rate,
-        hostEarningsTotal: hostEarnings,
-        periodStart,
-        periodEnd,
-        type,
-        status: 'completed',
-        notes,
-      }], { session });
+      const settlementDoc = await runInTransaction(async (session) => {
+        const sessionOpt = session ? { session } : {};
+        const settlement = await AgencySettlement.create([{
+          agencyId: agency._id,
+          ownerUserId: agency.creatorId,
+          amount,
+          commissionRate: rate,
+          hostEarningsTotal: hostEarnings,
+          periodStart,
+          periodEnd,
+          type,
+          status: 'completed',
+          notes,
+        }], sessionOpt);
 
-      await User.findByIdAndUpdate(
-        agency.creatorId,
-        { $inc: { beans: amount } },
-        { session }
-      );
+        await User.findByIdAndUpdate(
+          agency.creatorId,
+          { $inc: { beans: amount } },
+          sessionOpt
+        );
 
-      await CoinHistory.create([{
-        userId: agency.creatorId,
-        amount,
-        type: 'agency_commission',
-        wallet: 'beans',
-        description: `Agency commission settlement (${type})`,
-        transactionId: settlement[0]._id.toString(),
-      }], { session });
+        await CoinHistory.create([{
+          userId: agency.creatorId,
+          amount,
+          type: 'agency_commission',
+          wallet: 'beans',
+          description: `Agency commission settlement (${type})`,
+          transactionId: settlement[0]._id.toString(),
+        }], sessionOpt);
 
-      await AgencyCommission.create([{
-        agencyId: agency._id,
-        amount,
-        commissionRate: rate,
-        hostEarningsAmount: hostEarnings,
-        type: 'settlement',
-        status: 'settled',
-        cycleStart: periodStart,
-        cycleEnd: periodEnd,
-        settlementId: settlement[0]._id,
-        description: `Weekly commission settlement of ${amount} beans`,
-      }], { session });
+        await AgencyCommission.create([{
+          agencyId: agency._id,
+          amount,
+          commissionRate: rate,
+          hostEarningsAmount: hostEarnings,
+          type: 'settlement',
+          status: 'settled',
+          cycleStart: periodStart,
+          cycleEnd: periodEnd,
+          settlementId: settlement[0]._id,
+          description: `Weekly commission settlement of ${amount} beans`,
+        }], sessionOpt);
 
-      await AgencyCommission.updateMany(
-        { agencyId: agency._id, status: 'pending', type: 'accrual' },
-        { status: 'settled', cycleEnd: periodEnd },
-        { session }
-      );
+        await AgencyCommission.updateMany(
+          { agencyId: agency._id, status: 'pending', type: 'accrual' },
+          { status: 'settled', cycleEnd: periodEnd },
+          sessionOpt
+        );
 
-      const weekday = await this.getSettlementWeekday();
-      const nextCycleStart = this.getCycleStart();
-      agency.pendingCommission = 0;
-      agency.thisWeekHostEarnings = 0;
-      agency.thisWeekCommission = 0;
-      agency.frozenWeekHostEarnings = 0;
-      agency.lastCompletedCycleStart = undefined;
-      agency.currentCycleStart = nextCycleStart;
-      agency.lastSettlementDate = new Date();
-      agency.nextSettlementDate = this.getNextSettlementDate(new Date(), weekday);
-      await agency.save({ session });
+        const weekday = await this.getSettlementWeekday();
+        const nextCycleStart = this.getCycleStart();
+        agency.pendingCommission = 0;
+        agency.thisWeekHostEarnings = 0;
+        agency.thisWeekCommission = 0;
+        agency.frozenWeekHostEarnings = 0;
+        agency.lastCompletedCycleStart = undefined;
+        agency.currentCycleStart = nextCycleStart;
+        agency.lastSettlementDate = new Date();
+        agency.nextSettlementDate = this.getNextSettlementDate(new Date(), weekday);
+        await agency.save(sessionOpt);
 
-      await session.commitTransaction();
+        return settlement[0];
+      });
 
       AppLogger.info(`Agency ${agencyId} settled ${amount} beans (${type})`);
 
       return {
         settled: true,
         amount,
-        settlement: settlement[0],
+        settlement: settlementDoc,
         message: `${amount} beans transferred to agency owner balance`,
       };
     } catch (error: any) {
-      await session.abortTransaction();
       if (error?.code === 11000) {
         return { settled: false, amount: 0, message: 'This week has already been settled' };
       }
       throw error;
-    } finally {
-      session.endSession();
     }
   }
 

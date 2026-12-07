@@ -23,7 +23,7 @@ export class AppSettingService {
     cashout_fee_type: 'percentage',
     cashout_fee_value: 0,
     call_price_tiers: [
-      { minLevel: 1, maxLevel: 7, audioPrice: 1200, videoPrice: 2500, label: 'Level 1–7' },
+      { minLevel: 0, maxLevel: 7, audioPrice: 1200, videoPrice: 2500, label: 'Level 0–7' },
       { minLevel: 8, maxLevel: 15, audioPrice: 1500, videoPrice: 3000, label: 'Level 8–15' },
       { minLevel: 16, maxLevel: 25, audioPrice: 2000, videoPrice: 4000, label: 'Level 16–25' },
       { minLevel: 26, maxLevel: 35, audioPrice: 2500, videoPrice: 5000, label: 'Level 26–35' },
@@ -183,5 +183,65 @@ export class AppSettingService {
       );
     }
     return this.getSettings();
+  }
+
+  public normalizeCallPriceTiers(rawTiers: any) {
+    const source = Array.isArray(rawTiers) && rawTiers.length > 0
+      ? rawTiers
+      : this.defaultSettings.call_price_tiers;
+
+    return source
+      .map((tier: any) => {
+        const minLevel = tier?.minLevel !== undefined && tier?.minLevel !== null && !isNaN(Number(tier.minLevel))
+          ? Math.max(0, Number(tier.minLevel))
+          : 0;
+        const maxLevel = tier?.maxLevel !== undefined && tier?.maxLevel !== null && !isNaN(Number(tier.maxLevel))
+          ? Math.max(minLevel, Number(tier.maxLevel))
+          : minLevel;
+        const audioPrice = Math.max(1, Number(tier?.audioPrice || 1200));
+        const videoPrice = Math.max(1, Number(tier?.videoPrice || 2500));
+        const label = tier?.label ? String(tier.label).trim() : `Level ${minLevel}–${maxLevel}`;
+        return { minLevel, maxLevel, audioPrice, videoPrice, label };
+      })
+      .sort((a, b) => a.minLevel - b.minLevel);
+  }
+
+  public async getCallPriceTiers() {
+    const raw = await this.getSettingValue('call_price_tiers');
+    return this.normalizeCallPriceTiers(raw);
+  }
+
+  public async resolveCallPricesForUser(
+    charmLevel: number,
+    currentVoice?: number,
+    currentVideo?: number
+  ) {
+    const tiers = await this.getCallPriceTiers();
+    const levelNum = Number.isFinite(charmLevel) ? Math.max(0, charmLevel) : 0;
+    const unlockedTiers = tiers.filter((t) => levelNum >= t.minLevel);
+    const effectiveUnlocked = unlockedTiers.length > 0 ? unlockedTiers : [tiers[0]];
+
+    const matchedTier =
+      effectiveUnlocked.find((t) => levelNum >= t.minLevel && levelNum <= t.maxLevel) ||
+      effectiveUnlocked[effectiveUnlocked.length - 1];
+
+    const allowedAudio = new Set(effectiveUnlocked.map((t) => t.audioPrice));
+    const allowedVideo = new Set(effectiveUnlocked.map((t) => t.videoPrice));
+
+    const voiceNum = Number(currentVoice || 0);
+    const videoNum = Number(currentVideo || 0);
+
+    const voiceValid = voiceNum > 0 && allowedAudio.has(voiceNum);
+    const videoValid = videoNum > 0 && allowedVideo.has(videoNum);
+
+    return {
+      tiers,
+      unlockedTiers: effectiveUnlocked,
+      matchedTier,
+      voiceCallPrice: voiceValid ? voiceNum : matchedTier.audioPrice,
+      videoCallPrice: videoValid ? videoNum : matchedTier.videoPrice,
+      snappedVoice: !voiceValid,
+      snappedVideo: !videoValid,
+    };
   }
 }

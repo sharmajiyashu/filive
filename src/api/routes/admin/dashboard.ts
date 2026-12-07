@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import User from '../../../models/User';
 import Story from '../../../models/Story';
-import CoinHistory from '../../../models/CoinHistory';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../../models/CoinHistory';
 import { ResponseWrapper } from '../../responseWrapper';
 
 export default (router: Router) => {
@@ -53,9 +53,9 @@ export default (router: Router) => {
         createdAt: { $gte: startOfToday }
       });
 
-      // 4. Total Recharge Value (sum of all history of type 'recharge')
+      // 4. Total Recharge Value (sum of all completed history of type 'recharge')
       const totalRechargeRecords = await CoinHistory.aggregate([
-        { $match: { type: 'recharge' } },
+        { $match: { type: 'recharge', status: { $nin: NON_COMPLETED_COIN_STATUSES } } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]);
       const totalRechargeValue = totalRechargeRecords[0]?.total || 0;
@@ -63,7 +63,7 @@ export default (router: Router) => {
       // 5. This Month's Recharge Value (since start of current calendar month)
       const startOfCurrentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       const thisMonthRechargeRecords = await CoinHistory.aggregate([
-        { $match: { type: 'recharge', createdAt: { $gte: startOfCurrentMonth } } },
+        { $match: { type: 'recharge', status: { $nin: NON_COMPLETED_COIN_STATUSES }, createdAt: { $gte: startOfCurrentMonth } } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]);
       const thisMonthRechargeValue = thisMonthRechargeRecords[0]?.total || 0;
@@ -85,6 +85,7 @@ export default (router: Router) => {
           {
             $match: {
               type: 'recharge',
+              status: { $nin: NON_COMPLETED_COIN_STATUSES },
               createdAt: { $gte: startOfDay, $lt: endOfDay }
             }
           },
@@ -121,6 +122,7 @@ export default (router: Router) => {
           {
             $match: {
               type: 'recharge',
+              status: { $nin: NON_COMPLETED_COIN_STATUSES },
               createdAt: { $gte: startOfMonth, $lt: endOfMonth }
             }
           },

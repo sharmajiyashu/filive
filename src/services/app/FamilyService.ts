@@ -9,6 +9,7 @@ import mongoose from 'mongoose';
 import { CloudinaryService } from '../common/CloudinaryService';
 import { MediaService } from '../common/MediaService';
 import { MediaType } from '../../constants/enum';
+import { runInTransaction } from '../../utils/transaction';
 
 @Service()
 export class FamilyService {
@@ -26,12 +27,20 @@ export class FamilyService {
       throw new Error('Insufficient coins to create a family');
     }
 
-    const session = await mongoose.startSession();
-    session.startTransaction();
+    let imageId: mongoose.Types.ObjectId | undefined;
+    if (file) {
+      const uploadResults = await this.cloudinaryService.uploadMedia(MediaType.image, [file], 'families');
+      const media = await this.mediaService.createMedia(uploadResults[0]);
+      imageId = media._id as mongoose.Types.ObjectId;
+    }
 
-    try {
+    const tags = typeof data.tags === 'string' ? (data.tags.startsWith('[') ? JSON.parse(data.tags) : [data.tags]) : (Array.isArray(data.tags) ? data.tags : (data.tags ? [data.tags] : []));
+
+    return await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+
       // 1. Deduct coins
-      await User.findByIdAndUpdate(userId, { $inc: { coins: -charge } }, { session });
+      await User.findByIdAndUpdate(userId, { $inc: { coins: -charge } }, sessionOpt);
 
       // 2. Log transaction
       await CoinHistory.create([{
@@ -39,16 +48,7 @@ export class FamilyService {
         amount: -charge,
         type: 'family_creation',
         description: `Created family: ${data.name}`
-      }], { session });
-
-      let imageId: mongoose.Types.ObjectId | undefined;
-      if (file) {
-        const uploadResults = await this.cloudinaryService.uploadMedia(MediaType.image, [file], 'families');
-        const media = await this.mediaService.createMedia(uploadResults[0]);
-        imageId = media._id as mongoose.Types.ObjectId;
-      }
-
-      const tags = typeof data.tags === 'string' ? (data.tags.startsWith('[') ? JSON.parse(data.tags) : [data.tags]) : (Array.isArray(data.tags) ? data.tags : (data.tags ? [data.tags] : []));
+      }], sessionOpt);
 
       // 3. Create family
       const family = await Family.create([{
@@ -57,23 +57,17 @@ export class FamilyService {
         image: imageId,
         creatorId: userId,
         memberCount: 1
-      }], { session });
+      }], sessionOpt);
 
       // 4. Add creator as member
       await FamilyMember.create([{
         familyId: family[0]._id,
         userId,
         role: 'creator'
-      }], { session });
+      }], sessionOpt);
 
-      await session.commitTransaction();
       return family[0];
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   async editFamily(userId: string, familyId: string, data: { name?: string; announcement?: string; tags?: any }, file?: Express.Multer.File) {
@@ -222,39 +216,23 @@ export class FamilyService {
     const existing = await FamilyMember.findOne({ userId, familyId });
     if (existing) throw new Error('Already a member of this family');
 
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      await FamilyMember.create([{ familyId, userId, role: 'member' }], { session });
-      await Family.findByIdAndUpdate(familyId, { $inc: { memberCount: 1 } }, { session });
-      await session.commitTransaction();
+    return await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+      await FamilyMember.create([{ familyId, userId, role: 'member' }], sessionOpt);
+      await Family.findByIdAndUpdate(familyId, { $inc: { memberCount: 1 } }, sessionOpt);
       return { success: true };
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   async leaveFamily(userId: string, familyId: string) {
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      const deleted = await FamilyMember.findOneAndDelete({ userId, familyId }, { session });
+    return await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+      const deleted = await FamilyMember.findOneAndDelete({ userId, familyId }, sessionOpt);
       if (deleted) {
-        await Family.findByIdAndUpdate(familyId, { $inc: { memberCount: -1 } }, { session });
+        await Family.findByIdAndUpdate(familyId, { $inc: { memberCount: -1 } }, sessionOpt);
       }
-      await session.commitTransaction();
       return { success: true };
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   async getFamilyDetails(familyId: string, userId?: string) {

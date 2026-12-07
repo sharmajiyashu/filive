@@ -4,6 +4,31 @@ export type TransferTarget = 'self' | 'user' | 'coinseller';
 export type CoinHistoryWallet = 'coins' | 'beans' | 'coinSellerCoins';
 export type CoinHistoryContextType = 'live_stream' | 'party_room' | 'audio_call' | 'video_call';
 export type CoinHistoryStatus = 'pending' | 'completed' | 'failed' | 'cancelled';
+export const NON_COMPLETED_COIN_STATUSES: CoinHistoryStatus[] = ['pending', 'failed', 'cancelled'];
+
+/**
+ * Canonical filter for actual Coin Seller sales (excludes deposits, purchases, bean conversions,
+ * self-transfers, admin deductions, and non-completed orders).
+ */
+export function buildCoinsellerSalesMatch(
+  sellerObjectId: mongoose.Types.ObjectId,
+  sinceDate?: Date | null
+): Record<string, any> {
+  const match: Record<string, any> = {
+    userId: sellerObjectId,
+    status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    amount: { $lt: 0 },
+    type: 'transfer',
+    wallet: { $nin: ['coins', 'beans'] },
+    transferTarget: { $ne: 'self' },
+    paymentGateway: { $ne: 'Admin' },
+    relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
+  };
+  if (sinceDate) {
+    match.createdAt = { $gte: sinceDate };
+  }
+  return match;
+}
 export type CoinHistoryType =
   | 'recharge'
   | 'family_creation'
@@ -33,6 +58,7 @@ export interface ICoinHistory extends Document {
   callId?: mongoose.Types.ObjectId;
   description?: string;
   transactionId?: string; // For payment gateways
+  receipt?: string; // Internal receipt / reference ID sent to payment gateway
   packageId?: mongoose.Types.ObjectId; // For tracking recharge coin package
   paymentGateway?: string; // e.g. 'PandaPay', 'Razorpay', 'CoinSeller', 'Admin'
   razorpayOrderId?: string;
@@ -92,10 +118,11 @@ const CoinHistorySchema: Schema = new Schema(
     },
     callId: { type: Schema.Types.ObjectId, ref: 'Call' },
     description: { type: String },
-    transactionId: { type: String },
+    transactionId: { type: String, index: true },
+    receipt: { type: String, index: true },
     paymentGateway: { type: String },
     razorpayOrderId: { type: String, index: true },
-    razorpayPaymentId: { type: String },
+    razorpayPaymentId: { type: String, index: true },
     razorpaySignature: { type: String },
     failureReason: { type: String },
     channelName: { type: String },

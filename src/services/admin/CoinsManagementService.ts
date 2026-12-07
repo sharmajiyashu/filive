@@ -1,7 +1,7 @@
 import { Service, Inject } from 'typedi';
 import mongoose from 'mongoose';
 import User from '../../models/User';
-import CoinHistory from '../../models/CoinHistory';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../models/CoinHistory';
 import { LevelService } from '../app/LevelService';
 import { UserService } from './UserService';
 import { ageFromDob, getUserCountryAndLevels } from '../../utils/userLookup';
@@ -62,21 +62,21 @@ export class CoinsManagementService {
       ]),
       // Total users holding coins
       User.countDocuments({ coins: { $gt: 0 } }),
-      // Total coins transactions
-      CoinHistory.countDocuments({ wallet: { $ne: 'beans' } }),
+      // Total coins transactions (completed only)
+      CoinHistory.countDocuments({ wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES } }),
       // Total coins credited (positive amounts)
       CoinHistory.aggregate([
-        { $match: { wallet: { $ne: 'beans' }, amount: { $gt: 0 } } },
+        { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, amount: { $gt: 0 } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       // Total coins debited (negative amounts)
       CoinHistory.aggregate([
-        { $match: { wallet: { $ne: 'beans' }, amount: { $lt: 0 } } },
+        { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, amount: { $lt: 0 } } },
         { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } },
       ]),
       // Total coins purchased / recharged
       CoinHistory.aggregate([
-        { $match: { wallet: { $ne: 'beans' }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
+        { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       // Total coins spent on gifts
@@ -180,10 +180,13 @@ export class CoinsManagementService {
       if (params.endDate) query.createdAt.$lte = new Date(params.endDate);
     }
 
-    // Search by User Name, Mobile, Email, or Numeric ID
-    if (params.search) {
-      const searchRegex = new RegExp(params.search.trim(), 'i');
-      const numericSearch = Number(params.search.trim());
+    // Search by Transaction/Payment/Order/Receipt ID, Description, or User Name/Mobile/Email/Numeric ID
+    if (params.search && params.search.trim() !== '') {
+      const trimmedSearch = params.search.trim();
+      const escapedSearch = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escapedSearch, 'i');
+      const numericSearch = Number(trimmedSearch);
+
       const userMatchConditions: any[] = [
         { name: searchRegex },
         { email: searchRegex },
@@ -196,15 +199,23 @@ export class CoinsManagementService {
       const matchingUsers = await User.find({ $or: userMatchConditions }).select('_id');
       const userIds = matchingUsers.map((u) => u._id);
 
-      if (userIds.length > 0) {
-        query.userId = { $in: userIds };
-      } else {
-        return {
-          history: [],
-          summary: { totalTransactions: 0, totalAdded: 0, totalDeducted: 0 },
-          pagination: { total: 0, page, limit, totalPages: 0 },
-        };
+      const searchConditions: any[] = [
+        { transactionId: searchRegex },
+        { razorpayOrderId: searchRegex },
+        { razorpayPaymentId: searchRegex },
+        { receipt: searchRegex },
+        { description: searchRegex },
+      ];
+
+      if (mongoose.Types.ObjectId.isValid(trimmedSearch)) {
+        searchConditions.push({ _id: new mongoose.Types.ObjectId(trimmedSearch) });
       }
+
+      if (userIds.length > 0) {
+        searchConditions.push({ userId: { $in: userIds } });
+      }
+
+      query.$and = [...(query.$and || []), { $or: searchConditions }];
     }
 
     const [total, history, summaryAgg] = await Promise.all([
@@ -388,7 +399,7 @@ export class CoinsManagementService {
       totalDebitedAgg,
     ] = await Promise.all([
       CoinHistory.aggregate([
-        { $match: { userId: userObjectId, wallet: { $ne: 'beans' }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
+        { $match: { userId: userObjectId, wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       CoinHistory.aggregate([
@@ -412,7 +423,7 @@ export class CoinsManagementService {
         { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } },
       ]),
       CoinHistory.aggregate([
-        { $match: { userId: userObjectId, wallet: { $ne: 'beans' }, amount: { $gt: 0 } } },
+        { $match: { userId: userObjectId, wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, amount: { $gt: 0 } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       CoinHistory.aggregate([

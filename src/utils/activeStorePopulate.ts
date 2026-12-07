@@ -55,13 +55,33 @@ export const ACTIVE_STORE_POPULATE = [
   { path: 'activeRide', populate: { path: 'media' } },
 ] as const;
 
-/** Normalizes coin seller flags so non-coin-sellers never expose isCoinsellerActive: true. */
+/** Restricts call price flags & settings to female accounts only when gender is present. */
+export function normalizeCallPriceFlags<T extends Record<string, any>>(userObj: T): T {
+  if (!userObj || typeof userObj !== 'object') return userObj;
+  if (!('gender' in userObj) && userObj.gender === undefined) return userObj;
+  const isFemale = String(userObj.gender || '').trim().toLowerCase() === 'female';
+  (userObj as any).canUpdateCallPrice = isFemale;
+  (userObj as any).showMyCallPrice = isFemale;
+  (userObj as any).showCallPriceOption = isFemale;
+  if (!isFemale) {
+    (userObj as any).enableVoiceCall = false;
+    (userObj as any).enableVideoCall = false;
+    (userObj as any).voiceCallPrice = 0;
+    (userObj as any).videoCallPrice = 0;
+    (userObj as any).audioCallPrice = 0;
+    (userObj as any).audioCallChargePerMinute = 0;
+    (userObj as any).videoCallChargePerMinute = 0;
+  }
+  return userObj;
+}
+
+/** Normalizes coin seller and call price flags on serialized user objects. */
 export function normalizeCoinSellerFlags<T extends Record<string, any>>(userObj: T): T {
   if (!userObj || typeof userObj !== 'object') return userObj;
   const isSeller = Boolean(userObj.isCoinseller);
   (userObj as any).isCoinseller = isSeller;
   (userObj as any).isCoinsellerActive = Boolean(isSeller && userObj.isCoinsellerActive !== false);
-  return userObj;
+  return normalizeCallPriceFlags(userObj);
 }
 
 /** Format a store item document or object to ensure path, url, type, and media are properly present. */

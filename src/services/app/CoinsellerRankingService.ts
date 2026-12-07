@@ -1,7 +1,7 @@
 import { Service } from 'typedi';
 import mongoose from 'mongoose';
 import User from '../../models/User';
-import CoinHistory from '../../models/CoinHistory';
+import CoinHistory, { buildCoinsellerSalesMatch } from '../../models/CoinHistory';
 import UserOnlineSession from '../../models/UserOnlineSession';
 import CoinsellerRankingLog from '../../models/CoinsellerRankingLog';
 import AppSetting from '../../models/AppSetting';
@@ -186,18 +186,8 @@ export class CoinsellerRankingService {
     const sellerObjectId = new mongoose.Types.ObjectId(seller._id.toString());
     const countryObj = await resolveCountryObject(seller);
 
-    // 1. Total Coins Sold (Last 30 Days) - Successful recharge transfers only
-    const historyMatch = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      createdAt: { $gte: sinceDate },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    // 1. Total Coins Sold (Last 30 Days) - Actual CoinSeller sales to users/other sellers only
+    const historyMatch = buildCoinsellerSalesMatch(sellerObjectId, sinceDate);
 
     const dealsAgg = await CoinHistory.aggregate([
       { $match: historyMatch },
@@ -213,23 +203,11 @@ export class CoinsellerRankingService {
     const dealsCount = dealsAgg[0]?.dealsCount || 0;
 
     // 2. Total Unique Users Served (Last 30 Days) - Deduplicated buyers
-    const uniqueUserIds = await CoinHistory.distinct('relatedUserId', {
-      ...historyMatch,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const uniqueUserIds = await CoinHistory.distinct('relatedUserId', historyMatch);
     const uniqueUsersCount = uniqueUserIds.filter(Boolean).length;
 
     // Lifetime recharge transfers to members
-    const lifetimeMatch = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    const lifetimeMatch = buildCoinsellerSalesMatch(sellerObjectId);
     const lifetimeAgg = await CoinHistory.aggregate([
       { $match: lifetimeMatch },
       {
@@ -243,10 +221,7 @@ export class CoinsellerRankingService {
     const totalCoinsSold = lifetimeAgg[0]?.totalCoinsSold || coinsSold;
     const totalDealsCount = lifetimeAgg[0]?.dealsCount || dealsCount;
 
-    const lifetimeUserIds = await CoinHistory.distinct('relatedUserId', {
-      ...lifetimeMatch,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const lifetimeUserIds = await CoinHistory.distinct('relatedUserId', lifetimeMatch);
     const totalBuyersCount = lifetimeUserIds.filter(Boolean).length || uniqueUsersCount;
 
     // 3. Total Online Duration (Last 30 Days)

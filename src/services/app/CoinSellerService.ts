@@ -1,7 +1,7 @@
 import { Service, Container, Inject } from 'typedi';
 import mongoose from 'mongoose';
 import User from '../../models/User';
-import CoinHistory from '../../models/CoinHistory';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES, buildCoinsellerSalesMatch } from '../../models/CoinHistory';
 import CoinPackage from '../../models/CoinPackage';
 import { AppSettingService } from '../common/AppSettingService';
 import { LevelService } from './LevelService';
@@ -151,7 +151,7 @@ export class CoinSellerService {
           amount: amount,
           type: 'transfer',
           wallet: isCoinsellerTransfer ? 'coinSellerCoins' : 'coins',
-          transferTarget: 'coinseller',
+          transferTarget: isCoinsellerTransfer ? 'coinseller' : 'user',
           paymentGateway: 'CoinSeller',
           description: isCoinsellerTransfer
             ? `Received ${amount} coins from Coin Seller ${sender.name || 'User'} (ID: ${sender.userId})`
@@ -259,9 +259,12 @@ export class CoinSellerService {
     const skip = (page - 1) * limit;
     const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
 
-    // Query all transactions belonging to this seller's coinSellerCoins wallet
+    // Query all completed transactions belonging to this seller's coinSellerCoins wallet
+    // Explicitly exclude personal 'coins' and 'beans' wallet entries
     const query = {
       userId: sellerObjectId,
+      wallet: { $nin: ['coins', 'beans'] },
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
       $or: [
         { wallet: 'coinSellerCoins' },
         { description: /\(seller\)/i },
@@ -279,18 +282,10 @@ export class CoinSellerService {
       ]
     };
 
-    // Calculate total coins sold (outgoing debits)
+    // Calculate total coins sold (outgoing sales to users/other sellers only)
     const salesAggregation = await CoinHistory.aggregate([
       {
-        $match: {
-          userId: sellerObjectId,
-          amount: { $lt: 0 },
-          $or: [
-            { wallet: 'coinSellerCoins' },
-            { paymentGateway: 'CoinSeller', type: 'transfer' },
-            { description: /coinseller|coin seller/i }
-          ]
-        }
+        $match: buildCoinsellerSalesMatch(sellerObjectId)
       },
       { $group: { _id: null, totalCoinsSold: { $sum: { $abs: '$amount' } } } }
     ]);
@@ -412,17 +407,7 @@ export class CoinSellerService {
     const sinceDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     // 1. Calculate 30-day member recharge sales
-    const salesMatch30Days = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      createdAt: { $gte: sinceDate },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    const salesMatch30Days = buildCoinsellerSalesMatch(sellerObjectId, sinceDate);
     const salesAggregation30 = await CoinHistory.aggregate([
       { $match: salesMatch30Days },
       {
@@ -436,23 +421,11 @@ export class CoinSellerService {
     const dealsLast30Days = salesAggregation30[0]?.totalCoinsSold || 0;
     const dealsCountLast30Days = salesAggregation30[0]?.dealsCount || 0;
 
-    const uniqueCustomers30 = await CoinHistory.distinct('relatedUserId', {
-      ...salesMatch30Days,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const uniqueCustomers30 = await CoinHistory.distinct('relatedUserId', salesMatch30Days);
     const buyersCount30Days = uniqueCustomers30.filter(Boolean).length;
 
     // 2. Calculate lifetime member recharge sales
-    const salesMatchLifetime = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    const salesMatchLifetime = buildCoinsellerSalesMatch(sellerObjectId);
     const salesAggregationLifetime = await CoinHistory.aggregate([
       { $match: salesMatchLifetime },
       {
@@ -466,10 +439,7 @@ export class CoinSellerService {
     const totalCoinsSold = salesAggregationLifetime[0]?.totalCoinsSold || dealsLast30Days;
     const totalDealsCount = salesAggregationLifetime[0]?.dealsCount || dealsCountLast30Days;
 
-    const uniqueCustomersLifetime = await CoinHistory.distinct('relatedUserId', {
-      ...salesMatchLifetime,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const uniqueCustomersLifetime = await CoinHistory.distinct('relatedUserId', salesMatchLifetime);
     const customerNumbers = uniqueCustomersLifetime.filter(Boolean).length || buyersCount30Days;
 
     // 3. Dynamic rank and badge
@@ -1026,28 +996,29 @@ export class CoinSellerService {
         const sellerObjectId = seller._id;
         const countryObj = await resolveCountryObject(seller as any);
 
-        const matchQuery: any = {
-          userId: sellerObjectId,
-          type: 'transfer',
-          amount: { $lt: 0 }
-        };
-        if (startDate) {
-          matchQuery.createdAt = { $gte: startDate };
-        }
+        const matchQuery = buildCoinsellerSalesMatch(sellerObjectId, startDate);
 
         const salesAgg = await CoinHistory.aggregate([
           { $match: matchQuery },
-          { $group: { _id: null, totalCoinsSold: { $sum: { $abs: '$amount' } } } }
+          {
+            $group: {
+              _id: null,
+              totalCoinsSold: { $sum: { $abs: '$amount' } },
+              dealsCount: { $sum: 1 },
+            },
+          },
         ]);
         const periodDeals = salesAgg[0]?.totalCoinsSold || 0;
+        const dealsCount = salesAgg[0]?.dealsCount || 0;
 
         const uniqueCustomers = await CoinHistory.distinct('relatedUserId', matchQuery);
-        const buyersCount = uniqueCustomers.length;
+        const buyersCount = uniqueCustomers.filter(Boolean).length;
 
         return {
           seller,
           countryObj,
           periodDeals,
+          dealsCount,
           buyersCount
         };
       })
@@ -1065,7 +1036,7 @@ export class CoinSellerService {
 
     const rankings = await Promise.all(
       paginatedRankings.map(async (item, index) => {
-        const { seller, countryObj, periodDeals, buyersCount } = item;
+        const { seller, countryObj, periodDeals, dealsCount, buyersCount } = item;
         const rank = skip + index + 1;
 
         let badge = 'Active Seller';
@@ -1133,6 +1104,8 @@ export class CoinSellerService {
           isOnline,
           status: isOnline ? 'online' : 'offline',
           buyersCount,
+          uniqueUsersCount: buyersCount,
+          dealsCount,
           periodDeals,
           periodDealsFormatted: dealsFormatted,
           deals: periodDeals,
@@ -1433,17 +1406,7 @@ export class CoinSellerService {
     const sinceDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     // 1. Last 30 days member recharge sales
-    const historyMatch = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      createdAt: { $gte: sinceDate },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    const historyMatch = buildCoinsellerSalesMatch(sellerObjectId, sinceDate);
     const dealsAgg = await CoinHistory.aggregate([
       { $match: historyMatch },
       {
@@ -1457,23 +1420,11 @@ export class CoinSellerService {
     const coinsSold30Days = dealsAgg[0]?.totalCoinsSold || 0;
     const dealsCount30Days = dealsAgg[0]?.dealsCount || 0;
 
-    const uniqueBuyers30Days = await CoinHistory.distinct('relatedUserId', {
-      ...historyMatch,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const uniqueBuyers30Days = await CoinHistory.distinct('relatedUserId', historyMatch);
     const buyersCount30Days = uniqueBuyers30Days.filter(Boolean).length;
 
     // 2. Lifetime member recharge sales
-    const lifetimeMatch = {
-      userId: sellerObjectId,
-      amount: { $lt: 0 },
-      $or: [
-        { type: { $in: ['transfer', 'beans_to_coins', 'coinseller', 'recharge'] } },
-        { wallet: 'coinSellerCoins' },
-        { transferTarget: { $in: ['user', 'coinseller'] } },
-        { paymentGateway: 'CoinSeller' },
-      ],
-    };
+    const lifetimeMatch = buildCoinsellerSalesMatch(sellerObjectId);
     const lifetimeAgg = await CoinHistory.aggregate([
       { $match: lifetimeMatch },
       {
@@ -1486,10 +1437,7 @@ export class CoinSellerService {
     ]);
     const lifetimeCoinsSold = lifetimeAgg[0]?.totalCoinsSold || coinsSold30Days;
     const lifetimeDealsCount = lifetimeAgg[0]?.dealsCount || dealsCount30Days;
-    const lifetimeBuyers = await CoinHistory.distinct('relatedUserId', {
-      ...lifetimeMatch,
-      relatedUserId: { $exists: true, $ne: null, $nin: [sellerObjectId] },
-    });
+    const lifetimeBuyers = await CoinHistory.distinct('relatedUserId', lifetimeMatch);
     const lifetimeBuyersCount = lifetimeBuyers.filter(Boolean).length || buyersCount30Days;
 
     // 3. Real-time online presence with socket check

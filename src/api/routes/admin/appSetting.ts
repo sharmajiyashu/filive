@@ -25,7 +25,9 @@ export default (router: Router) => {
    */
   settingsRouter.get('/', async (req: any, res: Response) => {
     try {
+      res.set('Cache-Control', 'no-store');
       const result = await appSettingService.getSettings();
+      result.call_price_tiers = appSettingService.normalizeCallPriceTiers(result.call_price_tiers);
       return ResponseWrapper.success(res, result, 'Settings fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -190,24 +192,7 @@ export default (router: Router) => {
             }
           }
           if (Array.isArray(payload.call_price_tiers)) {
-            payload.call_price_tiers = payload.call_price_tiers.map((tier: any) => {
-              const minLevel = tier.minLevel !== undefined && tier.minLevel !== null && !isNaN(Number(tier.minLevel))
-                ? Math.max(0, Number(tier.minLevel))
-                : 0;
-              const maxLevel = tier.maxLevel !== undefined && tier.maxLevel !== null && !isNaN(Number(tier.maxLevel))
-                ? Math.max(minLevel, Number(tier.maxLevel))
-                : minLevel;
-              const audioPrice = Math.max(0, Number(tier.audioPrice || 0));
-              const videoPrice = Math.max(0, Number(tier.videoPrice || 0));
-              const label = tier.label ? String(tier.label).trim() : `Level ${minLevel}–${maxLevel}`;
-              return {
-                minLevel,
-                maxLevel,
-                audioPrice,
-                videoPrice,
-                label,
-              };
-            });
+            payload.call_price_tiers = appSettingService.normalizeCallPriceTiers(payload.call_price_tiers);
           }
         }
 

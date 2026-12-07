@@ -1090,12 +1090,14 @@ export class LiveStreamService {
       liveStream.totalGiftRevenue = 0;
       liveStream.viewers = [];
       liveStream.viewerCount = 0;
+      liveStream.currentMusic = null;
     } else {
       liveStream.status = 'ended';
       liveStream.endedAt = endedAt;
       liveStream.duration = duration;
       liveStream.viewers = [];
       liveStream.viewerCount = 0;
+      liveStream.currentMusic = null;
     }
     liveStream.totalGiftRevenue = coinCollection;
     try {
@@ -1111,7 +1113,8 @@ export class LiveStreamService {
             viewers: liveStream.viewers,
             viewerCount: liveStream.viewerCount,
             totalGiftRevenue: liveStream.totalGiftRevenue,
-            seats: liveStream.seats
+            seats: liveStream.seats,
+            currentMusic: null
           }
         }
       );
@@ -1145,6 +1148,12 @@ export class LiveStreamService {
       AppLogger.info(`[Socket] Emitting live_ended and room_ended events to rooms: live_${liveStream.channelName}, room_${liveStream.channelName}. payload=${JSON.stringify(payload)}`);
       io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('live_ended', payload);
       io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('room_ended', payload);
+      this.broadcastToRoom(liveStream.channelName, 'music_stopped', {
+        success: true,
+        type: 'music_stopped',
+        channelName: liveStream.channelName,
+        currentMusic: null
+      });
 
       // Also emit seat_updated with empty seats to clear viewer sockets
       io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('seat_updated', {
@@ -2214,6 +2223,7 @@ export class LiveStreamService {
     roomObj.maxSeats = (roomObj.seats && roomObj.seats.length > 0) ? roomObj.seats.length : 10;
     roomObj.viewerCount = roomObj.viewerCount || 0;
     roomObj.totalGiftRevenue = roomObj.totalGiftRevenue || 0;
+    roomObj.currentMusic = this.formatCurrentMusic(roomObj.currentMusic);
 
     let populatedRoomPhoto: any = roomObj.roomPhoto;
     if (populatedRoomPhoto && mongoose.Types.ObjectId.isValid(populatedRoomPhoto) && !populatedRoomPhoto.url) {
@@ -2974,5 +2984,147 @@ export class LiveStreamService {
       populate: { path: 'profileImage' }
     });
     return roomSetting ? roomSetting.admins : [];
+  }
+
+  public formatCurrentMusic(music: any) {
+    if (!music || !music.musicUrl) return null;
+    const startedAtMs = music.startedAt ? new Date(music.startedAt).getTime() : Date.now();
+    const basePos = typeof music.positionMs === 'number' ? music.positionMs : 0;
+    let currentPositionMs = basePos;
+    if (music.isPlaying && !music.pausedAt) {
+      currentPositionMs = Math.max(0, basePos + (Date.now() - startedAtMs));
+    }
+    return {
+      musicId: music.musicId || null,
+      musicUrl: music.musicUrl,
+      musicTitle: music.musicTitle || '',
+      artist: music.artist || '',
+      isPlaying: Boolean(music.isPlaying),
+      startedAt: music.startedAt ? new Date(music.startedAt).toISOString() : null,
+      pausedAt: music.pausedAt ? new Date(music.pausedAt).toISOString() : null,
+      positionMs: basePos,
+      currentPositionMs,
+      serverTime: Date.now(),
+      startedBy: music.startedBy || '',
+      startedByName: music.startedByName || '',
+    };
+  }
+
+  public async updateRoomMusicState(
+    requesterId: string,
+    channelName: string,
+    action: 'play' | 'pause' | 'resume' | 'seek' | 'stop',
+    data?: { musicId?: string; musicUrl?: string; musicTitle?: string; artist?: string; positionMs?: number }
+  ) {
+    const liveStream = await this.findRoomByChannelOrAny(channelName, requesterId);
+    if (!liveStream) throw new Error('Active room not found');
+
+    await this.verifyAdmin(requesterId, liveStream.hostId.toString());
+
+    if (action === 'stop') {
+      liveStream.currentMusic = null;
+      await Room.updateOne({ _id: liveStream._id }, { $set: { currentMusic: null } });
+      const payload = {
+        success: true,
+        type: 'music_stopped',
+        channelName: liveStream.channelName,
+        senderId: requesterId,
+        currentMusic: null,
+      };
+      this.broadcastToRoom(liveStream.channelName, 'music_stopped', payload);
+      this.broadcastToRoom(liveStream.channelName, 'room_music_updated', payload);
+      return null;
+    }
+
+    let startedByName = '';
+    try {
+      const u = await User.findById(requesterId).select('name nickName').lean();
+      startedByName = (u as any)?.name || (u as any)?.nickName || '';
+    } catch (_) {}
+
+    const existing = liveStream.currentMusic;
+    const now = new Date();
+    let nextMusic: any;
+
+    if (action === 'play') {
+      if (!data?.musicUrl) throw new Error('musicUrl is required');
+      nextMusic = {
+        musicId: data.musicId || '',
+        musicUrl: data.musicUrl,
+        musicTitle: data.musicTitle || '',
+        artist: data.artist || '',
+        isPlaying: true,
+        startedAt: now,
+        pausedAt: null,
+        positionMs: typeof data.positionMs === 'number' ? data.positionMs : 0,
+        startedBy: requesterId,
+        startedByName,
+      };
+    } else if (action === 'pause') {
+      if (!existing || !existing.musicUrl) return null;
+      const elapsed = existing.isPlaying && existing.startedAt
+        ? (existing.positionMs || 0) + (Date.now() - new Date(existing.startedAt).getTime())
+        : (existing.positionMs || 0);
+      const positionMs = typeof data?.positionMs === 'number' ? data.positionMs : Math.max(0, elapsed);
+      nextMusic = {
+        musicId: existing.musicId || '',
+        musicUrl: existing.musicUrl,
+        musicTitle: existing.musicTitle || '',
+        artist: existing.artist || '',
+        isPlaying: false,
+        startedAt: existing.startedAt || now,
+        pausedAt: now,
+        positionMs,
+        startedBy: existing.startedBy || requesterId,
+        startedByName: existing.startedByName || startedByName,
+      };
+    } else if (action === 'resume') {
+      if (!existing || !existing.musicUrl) return null;
+      const positionMs = typeof data?.positionMs === 'number' ? data.positionMs : (existing.positionMs || 0);
+      nextMusic = {
+        musicId: existing.musicId || '',
+        musicUrl: existing.musicUrl,
+        musicTitle: existing.musicTitle || '',
+        artist: existing.artist || '',
+        isPlaying: true,
+        startedAt: now,
+        pausedAt: null,
+        positionMs,
+        startedBy: existing.startedBy || requesterId,
+        startedByName: existing.startedByName || startedByName,
+      };
+    } else {
+      if (!existing || !existing.musicUrl) return null;
+      const positionMs = Math.max(0, Number(data?.positionMs ?? 0));
+      nextMusic = {
+        musicId: existing.musicId || '',
+        musicUrl: existing.musicUrl,
+        musicTitle: existing.musicTitle || '',
+        artist: existing.artist || '',
+        isPlaying: existing.isPlaying ?? true,
+        startedAt: now,
+        pausedAt: existing.isPlaying ? null : (existing.pausedAt || now),
+        positionMs,
+        startedBy: existing.startedBy || requesterId,
+        startedByName: existing.startedByName || startedByName,
+      };
+    }
+
+    liveStream.currentMusic = nextMusic;
+    await Room.updateOne({ _id: liveStream._id }, { $set: { currentMusic: nextMusic } });
+
+    const formatted = this.formatCurrentMusic(nextMusic);
+    const eventName = action === 'pause' ? 'music_paused' : action === 'resume' ? 'music_resumed' : 'music_playing';
+    const payload = {
+      success: true,
+      type: eventName,
+      channelName: liveStream.channelName,
+      senderId: requesterId,
+      ...(formatted || {}),
+      currentMusic: formatted,
+    };
+    this.broadcastToRoom(liveStream.channelName, eventName, payload);
+    this.broadcastToRoom(liveStream.channelName, 'room_music_updated', payload);
+    return formatted;
   }
 }
