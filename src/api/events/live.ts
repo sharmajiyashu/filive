@@ -198,9 +198,16 @@ export default (socket: AuthenticatedSocket, io: Server) => {
         return;
       }
 
-      AppLogger.info(`[Socket Event: leave_room/leave_live] Socket leaving rooms live_${channelName} and room_${channelName}. userId=${userId}`);
+      const cleanLeaveChan = channelName.replace(/^(live_|room_)+/, '');
+      AppLogger.info(`[Socket Event: leave_room/leave_live] Socket leaving room variants for ${channelName}. userId=${userId}`);
+      socket.leave(channelName);
       socket.leave(`live_${channelName}`);
       socket.leave(`room_${channelName}`);
+      if (cleanLeaveChan) {
+        socket.leave(cleanLeaveChan);
+        socket.leave(`live_${cleanLeaveChan}`);
+        socket.leave(`room_${cleanLeaveChan}`);
+      }
 
       AppLogger.info(`[Socket Event: leave_room/leave_live] Calling liveStreamService.leaveLiveStream for userId=${userId}, channelName=${channelName}`);
       const liveStream = await liveStreamService.leaveLiveStream(userId, channelName);
@@ -245,9 +252,23 @@ export default (socket: AuthenticatedSocket, io: Server) => {
           totalGiftRevenue: liveStream.totalGiftRevenue || 0,
           roomFollowerCount: liveStream.roomFollowerCount || 0
         };
-        AppLogger.info(`[Socket Event: leave_room/leave_live] Broadcasting to live_${channelName} and room_${channelName}. payload=${JSON.stringify(payload)}`);
-        io.to(`live_${channelName}`).to(`room_${channelName}`).emit('viewer_left', payload);
-        io.to(`live_${channelName}`).to(`room_${channelName}`).emit('room_viewer_left', payload);
+        AppLogger.info(`[Socket Event: leave_room/leave_live] Broadcasting leave to room variants for ${channelName}.`);
+        const targetChan = liveStream.channelName || channelName;
+        const cleanTarget = targetChan.replace(/^(live_|room_)+/, '');
+        const leaveTargets = new Set<string>([
+          targetChan,
+          `live_${targetChan}`,
+          `room_${targetChan}`,
+          cleanTarget,
+          `live_${cleanTarget}`,
+          `room_${cleanTarget}`,
+        ]);
+        for (const target of leaveTargets) {
+          if (target) {
+            io.to(target).emit('viewer_left', payload);
+            io.to(target).emit('room_viewer_left', payload);
+          }
+        }
       } else {
         AppLogger.warn(`[Socket Event: leave_room/leave_live] Stream was not found or already ended. Skipped broadcasting.`);
       }
@@ -1013,22 +1034,25 @@ export default (socket: AuthenticatedSocket, io: Server) => {
         AppLogger.info(`[Socket Event: disconnect] User is not hosting any active stream.`);
       }
 
-      // 2. Check if the user was watching any active streams and remove them after grace period (e.g. screen lock)
-      AppLogger.info(`[Socket Event: disconnect] Scheduling viewer check for userId=${userId} in 30 seconds`);
+      // 2. Check if the user was watching or seated in any active streams and remove them after short grace period
+      AppLogger.info(`[Socket Event: disconnect] Scheduling viewer/seat check for userId=${userId} in 6 seconds`);
       setTimeout(async () => {
         try {
-          // If user reconnected with any socket (e.g. unlocked screen), keep them in stream
+          // If user reconnected with any socket (e.g. brief network switch), keep them in stream
           const userRoom = io.sockets.adapter.rooms.get(`user_${userId}`);
           if (userRoom && userRoom.size > 0) {
             AppLogger.info(`[Socket Event: disconnect] Viewer userId=${userId} reconnected (${userRoom.size} sockets). Keeping in stream.`);
             return;
           }
 
-          const streamsWatched = await Room.find({ status: 'live', viewers: userId });
-          AppLogger.info(`[Socket Event: disconnect] Found ${streamsWatched.length} watched streams for user ${userId} after timeout`);
+          const streamsWatched = await Room.find({
+            status: 'live',
+            $or: [{ viewers: userId }, { 'seats.userId': userId }]
+          });
+          AppLogger.info(`[Socket Event: disconnect] Found ${streamsWatched.length} active streams (viewer or seated) for user ${userId} after timeout`);
           for (const stream of streamsWatched) {
-            AppLogger.info(`[Socket Event: disconnect] Removing viewer ${userId} from stream ${stream.channelName}`);
-            await liveStreamService.leaveLiveStream(userId, stream.channelName);
+            AppLogger.info(`[Socket Event: disconnect] Removing viewer/seat ${userId} from stream ${stream.channelName}`);
+            const updatedStream = await liveStreamService.leaveLiveStream(userId, stream.channelName);
 
             const userObj = await User.findById(userId)
               .select('name userId profileImage')
@@ -1047,19 +1071,32 @@ export default (socket: AuthenticatedSocket, io: Server) => {
               roomId: stream.roomId ?? null,
               room_id: stream.roomId ?? null,
               user: userJson || userObj,
-              viewerCount: Math.max(0, (stream.viewerCount || 1) - 1),
+              viewerCount: updatedStream ? updatedStream.viewerCount : Math.max(0, (stream.viewerCount || 1) - 1),
               charmRankingDaily: userJson?.charmRankingDaily,
               totalGiftRevenue: stream.totalGiftRevenue || 0,
               roomFollowerCount: stream.roomFollowerCount || 0
             };
-            AppLogger.info(`[Socket Event: disconnect] Broadcasting viewer_left/room_viewer_left to live_${stream.channelName}. payload=${JSON.stringify(payload)}`);
-            io.to(`live_${stream.channelName}`).to(`room_${stream.channelName}`).emit('viewer_left', payload);
-            io.to(`live_${stream.channelName}`).to(`room_${stream.channelName}`).emit('room_viewer_left', payload);
+            const cleanDisc = stream.channelName.replace(/^(live_|room_)+/, '');
+            const discTargets = new Set<string>([
+              stream.channelName,
+              `live_${stream.channelName}`,
+              `room_${stream.channelName}`,
+              cleanDisc,
+              `live_${cleanDisc}`,
+              `room_${cleanDisc}`,
+            ]);
+            AppLogger.info(`[Socket Event: disconnect] Broadcasting viewer_left/room_viewer_left to variants of ${stream.channelName}.`);
+            for (const target of discTargets) {
+              if (target) {
+                io.to(target).emit('viewer_left', payload);
+                io.to(target).emit('room_viewer_left', payload);
+              }
+            }
           }
         } catch (err: any) {
           AppLogger.error(`[Socket Event: disconnect] Error in viewer disconnect timeout for user ${userId}: ${err.message}`, err);
         }
-      }, 30000);
+      }, 6000);
       AppLogger.info(`[Socket Event: disconnect] Completed disconnect cleanup for userId=${userId}`);
     } catch (error: any) {
       AppLogger.error(`[Socket Event: disconnect] Error cleaning up live stream on disconnect for user ${userId}: ${error.message}`, error);

@@ -13,8 +13,8 @@ export default (httpServer: HttpServer): Server => {
         },
         transports: ['websocket', 'polling'],
         maxHttpBufferSize: 1e7, // 10MB safe limit (prevents 100MB heap exhaustion)
-        pingTimeout: 60000,
-        pingInterval: 25000
+        pingTimeout: 20000,
+        pingInterval: 15000
     });
     io.use(socketAuthMiddleware);
     AppLogger.info(`✌️ Socket Loaded`);
