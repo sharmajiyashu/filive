@@ -74,9 +74,9 @@ export class CoinsManagementService {
         { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, amount: { $lt: 0 } } },
         { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } },
       ]),
-      // Total coins purchased / recharged
+      // Total coins purchased / recharged (including recharge bonus)
       CoinHistory.aggregate([
-        { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
+        { $match: { wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, type: { $in: ['recharge', 'recharge_bonus', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       // Total coins spent on gifts
@@ -151,7 +151,9 @@ export class CoinsManagementService {
         query.paymentGateway = 'Admin';
         query.amount = { $lt: 0 };
       } else if (t === 'recharge' || t === 'coin_purchase') {
-        query.type = { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] };
+        query.type = { $in: ['recharge', 'recharge_bonus', 'coin_purchase', 'purchase', 'custom_recharge'] };
+      } else if (t === 'recharge_bonus') {
+        query.type = 'recharge_bonus';
       } else if (t === 'send_gift' || t === 'gift_sent') {
         query.type = 'send_gift';
       } else if (t === 'call_spent' || t === 'call_outgoing') {
@@ -237,7 +239,7 @@ export class CoinsManagementService {
         })
         .populate({
           path: 'packageId',
-          select: 'name coins price currency targetAudience',
+          select: 'name coins bonus price currency targetAudience',
         })
         .sort({ createdAt: -1 })
         .skip(skip)

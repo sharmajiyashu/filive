@@ -361,24 +361,10 @@ export class HostFeedService {
       excludedIds.push(new mongoose.Types.ObjectId(callerId));
     }
 
-    // 3. Base eligibility query (safe against missing/null fields in DB)
+    // 3. Base eligibility query (strictly match requested call mode: Meet = video, Talk = voice)
     const callEligibility = callType === 'voice'
-      ? {
-          $or: [
-            { enableVoiceCall: true },
-            { voiceCallPrice: { $gt: 0 } },
-            { audioCallChargePerMinute: { $gt: 0 } },
-            { enableVideoCall: true },
-          ],
-        }
-      : {
-          $or: [
-            { enableVideoCall: true },
-            { videoCallPrice: { $gt: 0 } },
-            { videoCallChargePerMinute: { $gt: 0 } },
-            { enableVoiceCall: true },
-          ],
-        };
+      ? { enableVoiceCall: true }
+      : { enableVideoCall: true };
 
     const baseQuery: any = {
       _id: { $nin: excludedIds },
@@ -443,25 +429,26 @@ export class HostFeedService {
       }
     }
 
-    // 4. If still 0 matching, relax gender and call price constraints completely (like Popular feed)
+    // 4. If still 0 matching globally, relax gender/verification ONLY while strictly keeping callEligibility intact
     if (totalMatching === 0) {
-      const allUsersQuery: any = {
+      const relaxedCallQuery: any = {
         _id: { $nin: excludedIds },
         userRole: { $ne: 'admin' },
         isBlocked: { $ne: true },
         isDeleted: { $ne: true },
+        ...callEligibility,
       };
       if (countryFilter) {
-        allUsersQuery.$and = [countryFilter];
+        relaxedCallQuery.$and = [countryFilter];
       }
-      let allUsersCount = await User.countDocuments(allUsersQuery);
-      if (allUsersCount === 0 && countryFilter) {
-        delete allUsersQuery.$and;
-        allUsersCount = await User.countDocuments(allUsersQuery);
+      let relaxedCallCount = await User.countDocuments(relaxedCallQuery);
+      if (relaxedCallCount === 0 && countryFilter) {
+        delete relaxedCallQuery.$and;
+        relaxedCallCount = await User.countDocuments(relaxedCallQuery);
       }
-      if (allUsersCount > 0) {
-        queryToExecute = allUsersQuery;
-        totalMatching = allUsersCount;
+      if (relaxedCallCount > 0) {
+        queryToExecute = relaxedCallQuery;
+        totalMatching = relaxedCallCount;
       }
     }
 
@@ -496,8 +483,8 @@ export class HostFeedService {
 
         const voiceCallPrice = Number(h.voiceCallPrice || h.audioCallChargePerMinute || 0);
         const videoCallPrice = Number(h.videoCallPrice || h.videoCallChargePerMinute || 0);
-        const hasVoice = Boolean(h.enableVoiceCall !== false && (h.enableVoiceCall === true || voiceCallPrice > 0));
-        const hasVideo = Boolean(h.enableVideoCall !== false && (h.enableVideoCall === true || videoCallPrice > 0));
+        const hasVoice = Boolean(h.enableVoiceCall === true);
+        const hasVideo = Boolean(h.enableVideoCall === true);
 
         // Asynchronously log impression
         this.logImpressionAsync(h._id, callerId, feedType, skip + index + 1, targetCountry);

@@ -752,22 +752,109 @@ export class LiveStreamService {
   }
 
   /**
+   * Deduplicates liveStream.viewers and removes disconnected ghost users
+   * (users neither actively connected on Socket.IO nor currently seated).
+   */
+  private async reconcileLiveViewers(
+    liveStream: any,
+    includeUserId?: string
+  ): Promise<boolean> {
+    if (!liveStream) return false;
+
+    const io = this.getSocketIo();
+    const roomsMap: Map<string, Set<string>> | undefined = io?.sockets?.adapter?.rooms;
+    const hasSocketServer = Boolean(roomsMap);
+
+    const seatedIds = new Set<string>();
+    if (Array.isArray(liveStream.seats)) {
+      for (const s of liveStream.seats) {
+        if (s && s.status === 'occupied' && s.userId) {
+          const sid = s.userId._id ? s.userId._id.toString() : s.userId.toString();
+          if (sid) seatedIds.add(sid);
+        }
+      }
+    }
+
+    const prevList = Array.isArray(liveStream.viewers) ? liveStream.viewers : [];
+    const seen = new Set<string>();
+    const keptIds: mongoose.Types.ObjectId[] = [];
+
+    const addIfValid = (rawId: any, forceKeep: boolean) => {
+      const idStr = rawId?._id ? rawId._id.toString() : rawId?.toString?.() || '';
+      if (!idStr || !mongoose.Types.ObjectId.isValid(idStr) || seen.has(idStr)) return;
+
+      if (!forceKeep && hasSocketServer) {
+        const hasActiveSocket = (roomsMap!.get(`user_${idStr}`)?.size || 0) > 0;
+        const isSeated = seatedIds.has(idStr);
+        if (!hasActiveSocket && !isSeated) {
+          return;
+        }
+      }
+
+      seen.add(idStr);
+      keptIds.push(new mongoose.Types.ObjectId(idStr));
+    };
+
+    for (const v of prevList) {
+      const vid = v?._id ? v._id.toString() : v?.toString?.() || '';
+      addIfValid(v, Boolean(includeUserId && vid === includeUserId));
+    }
+
+    if (includeUserId) {
+      addIfValid(includeUserId, true);
+    }
+
+    const changed =
+      keptIds.length !== prevList.length ||
+      liveStream.viewerCount !== keptIds.length ||
+      prevList.some((v: any, i: number) => {
+        const vid = v?._id ? v._id.toString() : v?.toString?.() || '';
+        return !keptIds[i] || keptIds[i].toString() !== vid;
+      });
+
+    if (changed) {
+      liveStream.viewers = keptIds;
+      liveStream.viewerCount = keptIds.length;
+      try {
+        await liveStream.save();
+      } catch (_) {
+        await Room.updateOne(
+          { _id: liveStream._id },
+          { $set: { viewers: keptIds, viewerCount: keptIds.length } }
+        );
+      }
+    }
+
+    return changed;
+  }
+
+  /**
    * Retrieves room audience details
    */
   public async getAudienceList(channelName: string) {
-    const liveStream = await Room.findOne({ channelName, status: 'live' })
-      .populate({
-        path: 'viewers',
-        select: 'name profileImage email mobile isPremium isVip wealthCoins charmCoins gender country location activeFrame',
-        populate: [
-          { path: 'profileImage' },
-          { path: 'activeFrame' }
-        ]
+    let liveStream = await this.findRoomByChannelOrAny(channelName);
+    if (!liveStream) {
+      const clean = channelName ? channelName.replace(/^(live_|room_)+/, '') : '';
+      liveStream = await Room.findOne({
+        channelName: { $in: [channelName, clean, `live_${clean}`].filter(Boolean) },
+        status: 'live',
       });
+    }
 
     if (!liveStream) {
       throw new Error('Active room/livestream not found');
     }
+
+    await this.reconcileLiveViewers(liveStream);
+
+    await liveStream.populate({
+      path: 'viewers',
+      select: 'name profileImage email mobile isPremium isVip wealthCoins charmCoins gender country location activeFrame userId',
+      populate: [
+        { path: 'profileImage' },
+        { path: 'activeFrame' }
+      ]
+    });
 
     const hostIdStr = liveStream.hostId.toString();
     const viewersWithLevels = await Promise.all(
@@ -1242,22 +1329,14 @@ export class LiveStreamService {
       shouldSave = true;
     }
 
-    // Avoid duplicate entries in viewers list
-    const isAlreadyWatching = liveStream.viewers.some((id: any) => id.toString() === userId);
-    AppLogger.info(`[LiveStreamService: joinLiveStream] Found streamId=${liveStream._id}. Is user already watching? ${isAlreadyWatching}`);
-
-    if (!isAlreadyWatching) {
-      AppLogger.info(`[LiveStreamService: joinLiveStream] Adding userId=${userId} to viewers list.`);
-      liveStream.viewers.push(userObjectId);
-      liveStream.viewerCount = liveStream.viewers.length;
-      shouldSave = true;
-    }
+    // Reconcile stale/ghost viewers and ensure current user is present in viewers
+    await this.reconcileLiveViewers(liveStream, userId);
 
     if (shouldSave) {
       await liveStream.save();
       AppLogger.info(`[LiveStreamService: joinLiveStream] Saved updated viewers/joinedUsers in DB. New viewerCount=${liveStream.viewerCount}`);
     } else {
-      AppLogger.info(`[LiveStreamService: joinLiveStream] No update needed for viewers/joinedUsers list.`);
+      AppLogger.info(`[LiveStreamService: joinLiveStream] Viewers synced for stream. viewerCount=${liveStream.viewerCount}`);
     }
 
     if (liveStream.roomType === 'party_room' && isHost) {
@@ -2002,6 +2081,9 @@ export class LiveStreamService {
     if (!liveStream) {
       throw new Error('Room not found');
     }
+    if (liveStream.status === 'live') {
+      await this.reconcileLiveViewers(liveStream);
+    }
     const populated = await Room.findById(liveStream._id)
       .populate(this.hostPopulate())
       .populate(this.seatPopulate());
@@ -2133,7 +2215,32 @@ export class LiveStreamService {
         roomObj.hostId = host;
       }
 
-      roomObj.viewerCount = roomObj.viewerCount || 0;
+      if (roomObj.status === 'live' && Array.isArray(roomObj.viewers)) {
+        const io = this.getSocketIo();
+        const roomsMap: Map<string, Set<string>> | undefined = io?.sockets?.adapter?.rooms;
+        if (roomsMap) {
+          const seatUserIds = new Set<string>(
+            Array.isArray(roomObj.seats)
+              ? roomObj.seats
+                  .filter((s: any) => s && s.status === 'occupied' && s.userId)
+                  .map((s: any) => (s.userId._id ? s.userId._id.toString() : s.userId.toString()))
+              : []
+          );
+          const uniqueActive = new Set<string>();
+          for (const v of roomObj.viewers) {
+            const vid = v?._id ? v._id.toString() : v?.toString?.() || '';
+            if (!vid) continue;
+            if ((roomsMap.get(`user_${vid}`)?.size || 0) > 0 || seatUserIds.has(vid)) {
+              uniqueActive.add(vid);
+            }
+          }
+          roomObj.viewerCount = uniqueActive.size;
+        } else {
+          roomObj.viewerCount = roomObj.viewerCount || roomObj.viewers.length || 0;
+        }
+      } else {
+        roomObj.viewerCount = roomObj.viewerCount || 0;
+      }
       roomObj.totalMember = roomObj.roomFollowerCount || roomObj.viewerCount || 0;
       roomObj.maxSeats = roomObj.maxSeats || (Array.isArray(roomObj.seats) && roomObj.seats.length > 0 ? roomObj.seats.length : 20);
       if (Array.isArray(roomObj.seats)) {

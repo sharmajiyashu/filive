@@ -209,14 +209,41 @@ export class CoinService {
 
     const [history, total] = await Promise.all([
       CoinHistory.find(query)
-        .sort({ createdAt: -1 })
+        .populate({ path: 'packageId', select: 'name coins bonus price' })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
       CoinHistory.countDocuments(query)
     ]);
 
+    const bonusTxIds = new Set(
+      history
+        .filter((row: any) => row.type === 'recharge_bonus' && row.transactionId)
+        .map((row: any) => String(row.transactionId))
+    );
+
+    const enrichedHistory = history.map((row: any) => {
+      const pkgBonus = Number(row.packageId?.bonus || 0);
+      const storedBonus = Number(row.bonusCoins || 0);
+      const resolvedBonus = row.type === 'recharge_bonus'
+        ? Number(row.amount || storedBonus || 0)
+        : (storedBonus > 0 ? storedBonus : pkgBonus);
+      const baseCoins = Number(row.baseCoins ?? (row.type === 'recharge' ? row.amount : 0));
+      const txId = row.transactionId ? String(row.transactionId) : '';
+      const hasSeparateBonusRow =
+        row.type === 'recharge' && txId.length > 0 && bonusTxIds.has(`${txId}_bonus`);
+
+      return {
+        ...row,
+        baseCoins,
+        bonusCoins: resolvedBonus,
+        hasSeparateBonusRow,
+      };
+    });
+
     return {
-      history,
+      history: enrichedHistory,
       pagination: {
         total,
         page,
@@ -509,26 +536,76 @@ export class CoinService {
     if (!user) throw new Error('User not found');
 
     const sessionOpt = session ? { session } : {};
+    const baseCoins = Math.max(0, Number(pkg.coins || 0));
 
     if (audience === 'seller') {
       await User.findByIdAndUpdate(
         userId,
         {
-          $inc: { coinSellerCoins: pkg.coins },
+          $inc: { coinSellerCoins: baseCoins },
           $set: { isCoinseller: true, isCoinsellerActive: true }
         },
         sessionOpt
       );
-      return { wallet: 'coinSellerCoins' as const };
+      return { wallet: 'coinSellerCoins' as const, baseCoins, bonusCoins: 0, totalCoins: baseCoins };
     }
 
-    const totalCoins = (pkg.coins || 0) + (pkg.bonus || 0);
+    const bonusCoins = Math.max(0, Number(pkg.bonus || 0));
+    const totalCoins = baseCoins + bonusCoins;
     await User.findByIdAndUpdate(
       userId,
       { $inc: { coins: totalCoins, wealthCoins: totalCoins } },
       sessionOpt
     );
-    return { wallet: 'coins' as const };
+    return { wallet: 'coins' as const, baseCoins, bonusCoins, totalCoins };
+  }
+
+  private async createRechargeBonusHistory(
+    params: {
+      userId: string;
+      packageId: any;
+      packageName: string;
+      baseCoins: number;
+      bonusCoins: number;
+      wallet: 'coins' | 'beans' | 'coinSellerCoins';
+      paymentGateway: string;
+      txId: string;
+      receipt?: string;
+    },
+    session?: mongoose.ClientSession | null
+  ) {
+    if (!params.bonusCoins || params.bonusCoins <= 0) return null;
+
+    const bonusTxId = `${params.txId || `tx_${Date.now()}`}_bonus`;
+    const existingQuery = CoinHistory.findOne({
+      transactionId: bonusTxId,
+      type: 'recharge_bonus',
+    });
+    if (session) existingQuery.session(session);
+    const existingBonus = await existingQuery;
+    if (existingBonus) return existingBonus;
+
+    const sessionOpt = session ? { session } : {};
+    const created = await CoinHistory.create(
+      [
+        {
+          userId: params.userId,
+          packageId: params.packageId,
+          amount: params.bonusCoins,
+          baseCoins: params.baseCoins,
+          bonusCoins: params.bonusCoins,
+          type: 'recharge_bonus',
+          wallet: params.wallet,
+          status: 'completed',
+          paymentGateway: params.paymentGateway,
+          transactionId: bonusTxId,
+          ...(params.receipt ? { receipt: params.receipt } : {}),
+          description: `Recharge Bonus (+${params.bonusCoins} coins) on ${params.packageName} via ${params.paymentGateway}`,
+        },
+      ],
+      sessionOpt
+    );
+    return created[0];
   }
 
   private async prepareRechargeContext(
@@ -618,14 +695,32 @@ export class CoinService {
       await CoinHistory.create([{
         userId,
         packageId: pkg._id,
-        amount: pkg.coins,
+        amount: creditRes.baseCoins,
+        baseCoins: creditRes.baseCoins,
+        bonusCoins: creditRes.bonusCoins,
         type: 'recharge',
         wallet: creditRes.wallet,
         status: 'completed',
-        description: `Recharged with ${pkg.name} (${audience})`,
+        description: creditRes.bonusCoins > 0
+          ? `Recharged with ${pkg.name} (+${creditRes.bonusCoins} Bonus) (${audience})`
+          : `Recharged with ${pkg.name} (${audience})`,
         transactionId,
         paymentGateway: 'Manual',
       }], sessionOpt);
+
+      await this.createRechargeBonusHistory(
+        {
+          userId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: 'Manual',
+          txId: transactionId || `manual_${Date.now()}`,
+        },
+        session
+      );
 
       return creditRes;
     });
@@ -635,13 +730,16 @@ export class CoinService {
     try {
       const { ChatService } = require('./ChatService');
       const chatService: any = Container.get(ChatService);
+      const bonusMsg = credit.bonusCoins > 0 ? ` (+${credit.bonusCoins} bonus coins = ${credit.totalCoins} total)` : '';
       await chatService.sendSystemMessage(
         userId,
         'Recharge Successful',
-        `🎉 Recharge Successful! You have recharged ${pkg.coins} coins with package "${pkg.name}". Updated Balance: ${newBal} Coins.`,
+        `🎉 Recharge Successful! You have recharged ${credit.baseCoins} coins${bonusMsg} with package "${pkg.name}". Updated Balance: ${newBal} Coins.`,
         {
           isRecharge: true,
-          amount: pkg.coins,
+          amount: credit.totalCoins,
+          baseCoins: credit.baseCoins,
+          bonusCoins: credit.bonusCoins,
           fromUserId: 0,
           fromUserName: 'Payment Gateway',
           newBalance: newBal,
@@ -653,7 +751,14 @@ export class CoinService {
       AppLogger.warn(`[CoinService: recharge] Failed to send system message: ${err?.message}`);
     }
 
-    return { success: true, coins: pkg.coins, wallet: credit.wallet, audience };
+    return {
+      success: true,
+      coins: credit.totalCoins,
+      baseCoins: credit.baseCoins,
+      bonusCoins: credit.bonusCoins,
+      wallet: credit.wallet,
+      audience,
+    };
   }
 
   private async getRazorpayConfig() {
@@ -799,11 +904,14 @@ export class CoinService {
     }
 
     // Save pending recharge transaction to CoinHistory so Admin & User can track the status
+    const pendingBonusCoins = audience === 'seller' ? 0 : Math.max(0, Number(pkg.bonus || 0));
     try {
       await CoinHistory.create({
         userId,
         packageId: pkg._id,
         amount: pkg.coins,
+        baseCoins: pkg.coins,
+        bonusCoins: pendingBonusCoins,
         type: 'recharge',
         wallet: audience === 'seller' ? 'coinSellerCoins' : 'coins',
         status: 'pending',
@@ -811,7 +919,9 @@ export class CoinService {
         transactionId: order.id,
         receipt: receiptId,
         razorpayOrderId: order.id,
-        description: `Recharge initiated for ${pkg.name} (${pkg.coins} coins) via Razorpay | Ref: ${receiptId}`,
+        description: pendingBonusCoins > 0
+          ? `Recharge initiated for ${pkg.name} (${pkg.coins} + ${pendingBonusCoins} Bonus coins) via Razorpay | Ref: ${receiptId}`
+          : `Recharge initiated for ${pkg.name} (${pkg.coins} coins) via Razorpay | Ref: ${receiptId}`,
         originalUsdPrice: usdPrice,
         localCurrency: userCountry.currencyCode,
         localAmount: localConverted.localPrice,
@@ -949,10 +1059,14 @@ export class CoinService {
 
         const resolvedReceipt = pendingDoc?.receipt || orderFetched?.receipt || orderNotes?.transactionId || undefined;
         const refSuffix = resolvedReceipt ? ` | Ref: ${resolvedReceipt}` : '';
-        const verifiedDescription = `Recharged with ${pkg.name} ($${pkg.price} USD) via Razorpay (${audience}) | Payment ID: ${razorpayPaymentId}${refSuffix}`;
+        const bonusSuffix = creditResult.bonusCoins > 0 ? ` + ${creditResult.bonusCoins} Bonus` : '';
+        const verifiedDescription = `Recharged with ${pkg.name}${bonusSuffix} ($${pkg.price} USD) via Razorpay (${audience}) | Payment ID: ${razorpayPaymentId}${refSuffix}`;
 
         if (pendingDoc) {
           pendingDoc.status = 'completed';
+          pendingDoc.amount = creditResult.baseCoins;
+          pendingDoc.baseCoins = creditResult.baseCoins;
+          pendingDoc.bonusCoins = creditResult.bonusCoins;
           pendingDoc.transactionId = razorpayPaymentId;
           if (resolvedReceipt) pendingDoc.receipt = resolvedReceipt;
           pendingDoc.razorpayOrderId = razorpayOrderId;
@@ -975,7 +1089,9 @@ export class CoinService {
               {
                 userId,
                 packageId: pkg._id,
-                amount: pkg.coins,
+                amount: creditResult.baseCoins,
+                baseCoins: creditResult.baseCoins,
+                bonusCoins: creditResult.bonusCoins,
                 type: 'recharge',
                 wallet: creditResult.wallet,
                 status: 'completed',
@@ -998,6 +1114,21 @@ export class CoinService {
           );
           updatedHistoryRecord = created[0];
         }
+
+        await this.createRechargeBonusHistory(
+          {
+            userId,
+            packageId: pkg._id,
+            packageName: pkg.name,
+            baseCoins: creditResult.baseCoins,
+            bonusCoins: creditResult.bonusCoins,
+            wallet: creditResult.wallet,
+            paymentGateway: 'Razorpay',
+            txId: razorpayPaymentId,
+            receipt: resolvedReceipt,
+          },
+          session
+        );
       });
     } catch (txError: any) {
       await CoinHistory.findOneAndUpdate(
@@ -1019,13 +1150,18 @@ export class CoinService {
     try {
       const { ChatService } = require('./ChatService');
       const chatService: any = Container.get(ChatService);
+      const bonusMsg = creditResult.bonusCoins > 0
+        ? ` (+${creditResult.bonusCoins} bonus coins = ${creditResult.totalCoins} total)`
+        : '';
       await chatService.sendSystemMessage(
         userId,
         'Recharge Successful',
-        `🎉 Recharge Successful! You have recharged ${pkg.coins} coins via Razorpay. Updated Balance: ${newBal} Coins.`,
+        `🎉 Recharge Successful! You have recharged ${creditResult.baseCoins} coins${bonusMsg} via Razorpay. Updated Balance: ${newBal} Coins.`,
         {
           isRecharge: true,
-          amount: pkg.coins,
+          amount: creditResult.totalCoins,
+          baseCoins: creditResult.baseCoins,
+          bonusCoins: creditResult.bonusCoins,
           fromUserId: 0,
           fromUserName: 'Razorpay',
           newBalance: newBal,
@@ -1042,7 +1178,9 @@ export class CoinService {
       message: 'Payment verified and coins added successfully',
       transactionId: razorpayPaymentId,
       orderId: razorpayOrderId,
-      addedCoins: pkg.coins,
+      addedCoins: creditResult.totalCoins,
+      baseCoins: creditResult.baseCoins,
+      bonusCoins: creditResult.bonusCoins,
       audience,
       wallet: creditResult.wallet,
       currentCoins: updatedUser?.coins || 0,
@@ -1132,14 +1270,20 @@ export class CoinService {
       const pkg = await CoinPackage.findById(packageId);
       if (!pkg) throw new Error('Package not found for this order');
 
+      let syncCreditSummary = { baseCoins: pkg.coins, bonusCoins: 0, totalCoins: pkg.coins };
       await runInTransaction(async (session) => {
         const sessionOpt = session ? { session } : {};
         const credit = await this.creditRechargeCoins(userId, pkg, audience, session);
+        syncCreditSummary = credit;
         const resolvedReceipt = historyRecord?.receipt || order.receipt || order.notes?.transactionId || undefined;
         const refSuffix = resolvedReceipt ? ` | Ref: ${resolvedReceipt}` : '';
-        const syncedDescription = `Recharged with ${pkg.name} via Razorpay (Synced by Admin) | Payment ID: ${paymentId}${refSuffix}`;
+        const bonusSuffix = credit.bonusCoins > 0 ? ` + ${credit.bonusCoins} Bonus` : '';
+        const syncedDescription = `Recharged with ${pkg.name}${bonusSuffix} via Razorpay (Synced by Admin) | Payment ID: ${paymentId}${refSuffix}`;
         if (historyRecord) {
           historyRecord.status = 'completed';
+          historyRecord.amount = credit.baseCoins;
+          historyRecord.baseCoins = credit.baseCoins;
+          historyRecord.bonusCoins = credit.bonusCoins;
           historyRecord.transactionId = paymentId;
           if (resolvedReceipt) historyRecord.receipt = resolvedReceipt;
           historyRecord.razorpayOrderId = orderId;
@@ -1154,7 +1298,9 @@ export class CoinService {
               {
                 userId,
                 packageId: pkg._id,
-                amount: pkg.coins,
+                amount: credit.baseCoins,
+                baseCoins: credit.baseCoins,
+                bonusCoins: credit.bonusCoins,
                 type: 'recharge',
                 wallet: credit.wallet,
                 status: 'completed',
@@ -1169,6 +1315,21 @@ export class CoinService {
             sessionOpt
           );
         }
+
+        await this.createRechargeBonusHistory(
+          {
+            userId,
+            packageId: pkg._id,
+            packageName: pkg.name,
+            baseCoins: credit.baseCoins,
+            bonusCoins: credit.bonusCoins,
+            wallet: credit.wallet,
+            paymentGateway: 'Razorpay',
+            txId: paymentId,
+            receipt: resolvedReceipt,
+          },
+          session
+        );
       });
 
       return {
@@ -1177,8 +1338,10 @@ export class CoinService {
         paymentStatus: 'completed',
         justCredited: true,
         paymentId,
-        coins: pkg.coins,
-        message: `Order verified with Razorpay! Successfully credited ${pkg.coins} coins to user.`,
+        coins: syncCreditSummary.totalCoins,
+        baseCoins: syncCreditSummary.baseCoins,
+        bonusCoins: syncCreditSummary.bonusCoins,
+        message: `Order verified with Razorpay! Successfully credited ${syncCreditSummary.totalCoins} coins${syncCreditSummary.bonusCoins > 0 ? ` (${syncCreditSummary.baseCoins} + ${syncCreditSummary.bonusCoins} bonus)` : ''} to user.`,
         order,
         payments: paymentList,
       };
@@ -1273,12 +1436,16 @@ export class CoinService {
           {
             userId,
             packageId: pkg._id,
-            amount: pkg.coins,
+            amount: creditRes.baseCoins,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
             type: 'recharge',
             wallet: creditRes.wallet,
             status: 'completed',
             paymentGateway: 'GooglePlay',
-            description: `Recharged with ${pkg.name} ($${pkg.price} USD) via Google Play In-App Purchase (${audience})`,
+            description: creditRes.bonusCoins > 0
+              ? `Recharged with ${pkg.name} + ${creditRes.bonusCoins} Bonus ($${pkg.price} USD) via Google Play In-App Purchase (${audience})`
+              : `Recharged with ${pkg.name} ($${pkg.price} USD) via Google Play In-App Purchase (${audience})`,
             transactionId: txId,
             originalUsdPrice: Number(pkg.price),
             chargedCurrency: 'USD',
@@ -1286,6 +1453,20 @@ export class CoinService {
           },
         ],
         sessionOpt
+      );
+
+      await this.createRechargeBonusHistory(
+        {
+          userId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: 'GooglePlay',
+          txId,
+        },
+        session
       );
 
       return { credit: creditRes, historyRecord: historyRecords[0] };
@@ -1297,13 +1478,16 @@ export class CoinService {
     try {
       const { ChatService } = require('./ChatService');
       const chatService: any = Container.get(ChatService);
+      const bonusMsg = credit.bonusCoins > 0 ? ` (+${credit.bonusCoins} bonus coins = ${credit.totalCoins} total)` : '';
       await chatService.sendSystemMessage(
         userId,
         'Recharge Successful',
-        `🎉 Recharge Successful! You have recharged ${pkg.coins} coins via Google Play. Updated Balance: ${newBal} Coins.`,
+        `🎉 Recharge Successful! You have recharged ${credit.baseCoins} coins${bonusMsg} via Google Play. Updated Balance: ${newBal} Coins.`,
         {
           isRecharge: true,
-          amount: pkg.coins,
+          amount: credit.totalCoins,
+          baseCoins: credit.baseCoins,
+          bonusCoins: credit.bonusCoins,
           fromUserId: 0,
           fromUserName: 'Google Play',
           newBalance: newBal,
@@ -1320,7 +1504,9 @@ export class CoinService {
       message: 'Google Play purchase verified and coins added successfully',
       transactionId: txId,
       orderId: orderId || txId,
-      addedCoins: pkg.coins,
+      addedCoins: credit.totalCoins,
+      baseCoins: credit.baseCoins,
+      bonusCoins: credit.bonusCoins,
       audience,
       wallet: credit.wallet,
       currentCoins: updatedUser?.coins || 0,
@@ -1372,12 +1558,16 @@ export class CoinService {
           {
             userId,
             packageId: pkg._id,
-            amount: pkg.coins,
+            amount: creditRes.baseCoins,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
             type: 'recharge',
             wallet: creditRes.wallet,
             status: 'completed',
             paymentGateway: 'ApplePay',
-            description: `Recharged with ${pkg.name} ($${pkg.price} USD) via Apple Pay In-App Purchase (${audience})`,
+            description: creditRes.bonusCoins > 0
+              ? `Recharged with ${pkg.name} + ${creditRes.bonusCoins} Bonus ($${pkg.price} USD) via Apple Pay In-App Purchase (${audience})`
+              : `Recharged with ${pkg.name} ($${pkg.price} USD) via Apple Pay In-App Purchase (${audience})`,
             transactionId: txId,
             originalUsdPrice: Number(pkg.price),
             chargedCurrency: 'USD',
@@ -1385,6 +1575,20 @@ export class CoinService {
           },
         ],
         sessionOpt
+      );
+
+      await this.createRechargeBonusHistory(
+        {
+          userId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: 'ApplePay',
+          txId,
+        },
+        session
       );
 
       return { credit: creditRes, historyRecord: historyRecords[0] };
@@ -1396,13 +1600,16 @@ export class CoinService {
     try {
       const { ChatService } = require('./ChatService');
       const chatService: any = Container.get(ChatService);
+      const bonusMsg = credit.bonusCoins > 0 ? ` (+${credit.bonusCoins} bonus coins = ${credit.totalCoins} total)` : '';
       await chatService.sendSystemMessage(
         userId,
         'Recharge Successful',
-        `🎉 Recharge Successful! You have recharged ${pkg.coins} coins via Apple Pay. Updated Balance: ${newBal} Coins.`,
+        `🎉 Recharge Successful! You have recharged ${credit.baseCoins} coins${bonusMsg} via Apple Pay. Updated Balance: ${newBal} Coins.`,
         {
           isRecharge: true,
-          amount: pkg.coins,
+          amount: credit.totalCoins,
+          baseCoins: credit.baseCoins,
+          bonusCoins: credit.bonusCoins,
           fromUserId: 0,
           fromUserName: 'Apple Pay',
           newBalance: newBal,
@@ -1418,7 +1625,9 @@ export class CoinService {
       success: true,
       message: 'Apple Pay purchase verified and coins added successfully',
       transactionId: txId,
-      addedCoins: pkg.coins,
+      addedCoins: credit.totalCoins,
+      baseCoins: credit.baseCoins,
+      bonusCoins: credit.bonusCoins,
       audience,
       wallet: credit.wallet,
       currentCoins: updatedUser?.coins || 0,
@@ -1599,17 +1808,42 @@ export class CoinService {
         await CoinHistory.create([{
           userId: user._id,
           packageId: pkg._id,
-          amount: pkg.coins,
+          amount: creditRes.baseCoins,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
           type: 'recharge',
           wallet: creditRes.wallet,
           status: 'completed',
           paymentGateway: 'PandaPay',
-          description: `Recharged with ${pkg.name} ($${pkg.price} USD) via PandaPay (${audience})`,
+          description: creditRes.bonusCoins > 0
+            ? `Recharged with ${pkg.name} + ${creditRes.bonusCoins} Bonus ($${pkg.price} USD) via PandaPay (${audience})`
+            : `Recharged with ${pkg.name} ($${pkg.price} USD) via PandaPay (${audience})`,
           transactionId: orderSn,
         }], sessionOpt);
+        await this.createRechargeBonusHistory(
+          {
+            userId: user._id.toString(),
+            packageId: pkg._id,
+            packageName: pkg.name,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
+            wallet: creditRes.wallet,
+            paymentGateway: 'PandaPay',
+            txId: orderSn,
+          },
+          session
+        );
         return creditRes;
       });
-      return { success: true, message: 'Coins credited', wallet: credit.wallet, audience };
+      return {
+        success: true,
+        message: 'Coins credited',
+        wallet: credit.wallet,
+        audience,
+        addedCoins: credit.totalCoins,
+        baseCoins: credit.baseCoins,
+        bonusCoins: credit.bonusCoins,
+      };
     }
     return { success: true, message: 'Callback received' };
   }
@@ -1856,12 +2090,16 @@ export class CoinService {
           {
             userId,
             packageId: pkg._id,
-            amount: pkg.coins,
+            amount: creditRes.baseCoins,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
             type: 'recharge',
             wallet: creditRes.wallet,
             status: 'completed',
             paymentGateway: 'Cashfree',
-            description: `Recharged with ${pkg.name} ($${pkg.price} USD) via Cashfree (${audience})`,
+            description: creditRes.bonusCoins > 0
+              ? `Recharged with ${pkg.name} + ${creditRes.bonusCoins} Bonus ($${pkg.price} USD) via Cashfree (${audience})`
+              : `Recharged with ${pkg.name} ($${pkg.price} USD) via Cashfree (${audience})`,
             transactionId: orderId,
             originalUsdPrice: usdPrice,
             localCurrency: 'INR',
@@ -1874,10 +2112,48 @@ export class CoinService {
         sessionOpt
       );
 
+      await this.createRechargeBonusHistory(
+        {
+          userId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: 'Cashfree',
+          txId: orderId,
+        },
+        session
+      );
+
       return { credit: creditRes, historyRecord: historyRecords[0] };
     });
 
     const updatedUser = await User.findById(userId).select('coins beans coinSellerCoins');
+    const newBal = credit.wallet === 'coinSellerCoins' ? (updatedUser?.coinSellerCoins || 0) : (updatedUser?.coins || 0);
+    try {
+      const { ChatService } = require('./ChatService');
+      const chatService: any = Container.get(ChatService);
+      const bonusMsg = credit.bonusCoins > 0 ? ` (+${credit.bonusCoins} bonus coins = ${credit.totalCoins} total)` : '';
+      await chatService.sendSystemMessage(
+        userId,
+        'Recharge Successful',
+        `🎉 Recharge Successful! You have recharged ${credit.baseCoins} coins${bonusMsg} via Cashfree. Updated Balance: ${newBal} Coins.`,
+        {
+          isRecharge: true,
+          amount: credit.totalCoins,
+          baseCoins: credit.baseCoins,
+          bonusCoins: credit.bonusCoins,
+          fromUserId: 0,
+          fromUserName: 'Cashfree',
+          newBalance: newBal,
+          wallet: credit.wallet,
+          isCoinseller: credit.wallet === 'coinSellerCoins',
+        }
+      );
+    } catch (err: any) {
+      AppLogger.warn(`[CoinService: verifyCashfreePayment] Failed to send system message: ${err?.message}`);
+    }
 
     return {
       success: true,
@@ -1885,7 +2161,9 @@ export class CoinService {
       transactionId: orderId,
       cfOrderId: cfOrder.cf_order_id,
       orderId,
-      addedCoins: pkg.coins,
+      addedCoins: credit.totalCoins,
+      baseCoins: credit.baseCoins,
+      bonusCoins: credit.bonusCoins,
       audience,
       wallet: credit.wallet,
       currentCoins: updatedUser?.coins || 0,

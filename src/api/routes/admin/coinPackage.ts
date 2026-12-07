@@ -135,7 +135,7 @@ export default (router: Router) => {
       const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay', 'cashfree'
       const status = req.query.status?.toString();
 
-      const query: any = { type: 'recharge' };
+      const query: any = { type: { $in: ['recharge', 'recharge_bonus'] } };
 
       if (status && status !== 'all') {
         query.status = status;
@@ -249,6 +249,7 @@ export default (router: Router) => {
         return {
           ...itemObj,
           gatewayName,
+          bonusCoins: itemObj.bonusCoins ?? itemObj.packageId?.bonus ?? 0,
         };
       });
 

@@ -31,6 +31,7 @@ export function buildCoinsellerSalesMatch(
 }
 export type CoinHistoryType =
   | 'recharge'
+  | 'recharge_bonus'
   | 'family_creation'
   | 'transfer'
   | 'charm_received'
@@ -52,6 +53,8 @@ export interface ICoinHistory extends Document {
   userId: mongoose.Types.ObjectId;
   relatedUserId?: mongoose.Types.ObjectId;
   amount: number; // Positive for credit, negative for debit
+  baseCoins?: number;
+  bonusCoins?: number;
   type: CoinHistoryType;
   wallet?: CoinHistoryWallet;
   status?: CoinHistoryStatus;
@@ -86,10 +89,13 @@ const CoinHistorySchema: Schema = new Schema(
     relatedUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     packageId: { type: Schema.Types.ObjectId, ref: 'CoinPackage' },
     amount: { type: Number, required: true },
+    baseCoins: { type: Number },
+    bonusCoins: { type: Number },
     type: {
       type: String,
       enum: [
         'recharge',
+        'recharge_bonus',
         'family_creation',
         'transfer',
         'charm_received',
