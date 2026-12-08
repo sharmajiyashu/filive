@@ -6,6 +6,7 @@
   "scripts": {
     "seed": "ts-node ./src/seeders/runSeeders.ts",
     "seed:facebook": "ts-node ./src/seeders/seedFacebookOnly.ts",
+    "seed:facebook:prod": "node ./dist/seeders/seedFacebookOnly.js",
     "seed:legal": "ts-node ./src/seeders/seedLegalOnly.ts",
     "seed:vip": "ts-node ./src/seeders/seedVipOnly.ts",
     "seed:profile": "ts-node ./src/seeders/profileOptionsSeeder.ts",
