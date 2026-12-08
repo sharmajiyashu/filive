@@ -52,7 +52,7 @@ export class AppSettingService {
     party_room_banners: ['https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200'],
     recharge_offer_banners: ['https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1200'],
     default_album_image_url: '',
-    auth_otp_provider: 'firebase', // 'firebase' | 'whatsapp'
+    auth_otp_provider: 'msg91', // 'msg91' | 'firebase' | 'whatsapp'
     // Role Tag Settings
     host_role_image: '',
     agency_role_image: '',
@@ -134,6 +134,10 @@ export class AppSettingService {
 
     phone_login_enabled: true,
     email_login_enabled: true,
+    msg91_widget_id: process.env.MSG91_WIDGET_ID || '366c68696766383438313835',
+    msg91_auth_token: process.env.MSG91_AUTH_TOKEN || '597733TkZNhRQfW6b17db04P1',
+    msg91_auth_key: process.env.MSG91_AUTH_KEY || '597733AuXmcXpIU6b17d660P1',
+    msg91_otp_length: Number(process.env.MSG91_OTP_LENGTH || 6),
 
     // Auto Translation Settings
     google_translate_api_key: process.env.GOOGLE_TRANSLATE_API_KEY || '',

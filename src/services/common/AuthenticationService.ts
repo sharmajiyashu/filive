@@ -706,36 +706,15 @@ export class AuthenticationService {
     }
 
     /**
-     * Verifies Firebase Phone Auth ID Token, finds/creates user, and issues application JWT session token.
+     * Completes login/signup for an already-verified phone number and issues a JWT session token.
      */
-    async userVerifyFirebaseToken(
-        idToken: string,
+    private async completeVerifiedPhoneLogin(
+        phoneNumber: string,
         deviceId?: string,
         deviceModel?: string,
         referralCode?: string,
         appType: 'filive' | 'fivo' = 'filive'
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
-        if (!idToken || !idToken.trim()) {
-            throw new Error('Firebase ID Token is required');
-        }
-
-        if (deviceId) {
-            await this.assertDeviceNotBanned(deviceId);
-        }
-
-        let decodedToken: admin.auth.DecodedIdToken;
-        try {
-            decodedToken = await admin.auth().verifyIdToken(idToken.trim());
-        } catch (err: any) {
-            AppLogger.error(`[AuthenticationService] Firebase ID Token verification failed: ${err.message}`);
-            throw new Error('Invalid or expired Firebase verification token');
-        }
-
-        const phoneNumber = decodedToken.phone_number;
-        if (!phoneNumber) {
-            throw new Error('Firebase token does not contain a verified phone number');
-        }
-
         const cleanMobile = phoneNumber.replace(/[\s\-\+]/g, '');
         const candidateNumbers = Array.from(new Set([
             phoneNumber,
@@ -753,10 +732,9 @@ export class AuthenticationService {
         let isNewUser = false;
 
         if (!user) {
-            // New user registered via Firebase Phone Auth
             isNewUser = true;
             user = new User({
-                mobile: phoneNumber,
+                mobile: phoneNumber.startsWith('+') ? phoneNumber : `+${cleanMobile}`,
                 name: 'User',
                 authProvider: 'phone',
                 isOnline: false,
@@ -834,6 +812,134 @@ export class AuthenticationService {
                 followingCount
             } as any
         };
+    }
+
+    /**
+     * Verifies MSG91 SendOTP Widget access token, finds/creates user, and issues application JWT session token.
+     */
+    async userVerifyMsg91Token(payload: {
+        accessToken: string;
+        extension?: string;
+        mobile?: string;
+        deviceId?: string;
+        deviceModel?: string;
+        referralCode?: string;
+        appType?: 'filive' | 'fivo';
+    }): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
+        const accessToken = (payload.accessToken || '').toString().trim();
+        if (!accessToken) {
+            throw new Error('MSG91 access token is required');
+        }
+
+        if (payload.deviceId) {
+            await this.assertDeviceNotBanned(payload.deviceId);
+        }
+
+        const settings = await this.appSettingService.getSettings();
+        const msg91AuthKey = (settings.msg91_auth_key || process.env.MSG91_AUTH_KEY || '').toString().trim();
+        if (!msg91AuthKey) {
+            throw new Error('MSG91_AUTH_KEY is not configured on the server');
+        }
+
+        let verifiedPhone = '';
+        try {
+            const response = await axios.post(
+                'https://control.msg91.com/api/v5/widget/verifyAccessToken',
+                {
+                    authkey: msg91AuthKey,
+                    'access-token': accessToken,
+                },
+                {
+                    headers: {
+                        'Content-Type': 'application/json',
+                        authkey: msg91AuthKey,
+                    },
+                    timeout: 10000,
+                }
+            );
+
+            const resData = response.data || {};
+            if (resData.type !== 'success' && resData.status !== 'success') {
+                throw new Error(resData.message || 'MSG91 verification failed');
+            }
+
+            const rawMessage = resData.message;
+            if (typeof rawMessage === 'string') {
+                const digits = rawMessage.replace(/\D/g, '');
+                if (digits.length >= 7 && digits.length <= 15) {
+                    verifiedPhone = `+${digits}`;
+                }
+            } else if (rawMessage && typeof rawMessage === 'object') {
+                const msgMobile = (rawMessage.mobile || rawMessage.identifier || rawMessage.phone || '').toString();
+                const digits = msgMobile.replace(/\D/g, '');
+                if (digits.length >= 7 && digits.length <= 15) {
+                    verifiedPhone = `+${digits}`;
+                }
+            }
+        } catch (err: any) {
+            AppLogger.error(`[AuthenticationService] MSG91 Access Token verification failed: ${err?.response?.data?.message || err?.message}`);
+            throw new Error(err?.response?.data?.message || err?.message || 'Invalid or expired MSG91 OTP token');
+        }
+
+        if (!verifiedPhone && payload.mobile) {
+            const extDigits = (payload.extension || '').toString().replace(/\D/g, '');
+            const mobileDigits = payload.mobile.toString().replace(/\D/g, '');
+            if (mobileDigits.length >= 7) {
+                verifiedPhone = `+${extDigits}${mobileDigits}`;
+            }
+        }
+
+        if (!verifiedPhone) {
+            throw new Error('Verified phone number could not be resolved from MSG91 token');
+        }
+
+        return this.completeVerifiedPhoneLogin(
+            verifiedPhone,
+            payload.deviceId,
+            payload.deviceModel,
+            payload.referralCode,
+            payload.appType || 'filive'
+        );
+    }
+
+    /**
+     * Verifies Firebase Phone Auth ID Token, finds/creates user, and issues application JWT session token.
+     */
+    async userVerifyFirebaseToken(
+        idToken: string,
+        deviceId?: string,
+        deviceModel?: string,
+        referralCode?: string,
+        appType: 'filive' | 'fivo' = 'filive'
+    ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
+        if (!idToken || !idToken.trim()) {
+            throw new Error('Firebase ID Token is required');
+        }
+
+        if (deviceId) {
+            await this.assertDeviceNotBanned(deviceId);
+        }
+
+        let decodedToken: admin.auth.DecodedIdToken;
+        try {
+            decodedToken = await admin.auth().verifyIdToken(idToken.trim());
+        } catch (err: any) {
+            AppLogger.error(`[AuthenticationService] Firebase ID Token verification failed: ${err.message}`);
+            throw new Error('Invalid or expired Firebase verification token');
+        }
+
+        const phoneNumber = decodedToken.phone_number;
+        if (!phoneNumber) {
+            throw new Error('Firebase token does not contain a verified phone number');
+        }
+
+        return this.completeVerifiedPhoneLogin(
+            phoneNumber,
+            deviceId,
+            deviceModel,
+            referralCode,
+            appType
+        );
     }
 
     async userForgotPassword(email: string): Promise<{ otp: string }> {
@@ -1595,6 +1701,11 @@ export class AuthenticationService {
             },
             phone: {
                 enabled: settings.phone_login_enabled !== false,
+            },
+            msg91: {
+                widgetId: settings.msg91_widget_id || '',
+                tokenAuth: settings.msg91_auth_token || '',
+                otpLength: Number(settings.msg91_otp_length || 6),
             },
             email: {
                 enabled: settings.email_login_enabled !== false,

@@ -2,6 +2,7 @@ export const appWhitelistRoutes = [
     '/auth/send-otp',
     '/auth/verify-otp',
     '/auth/firebase-phone-login',
+    '/auth/msg91-phone-login',
     '/auth/register',
     '/auth/login',
     '/auth/forgot-password',

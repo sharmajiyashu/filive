@@ -161,6 +161,24 @@ export default (router: Router) => {
         }
     });
 
+    router.post('/auth/msg91-phone-login', async (req: Request, res: Response) => {
+        try {
+            const { accessToken, extension, mobile, referralCode } = req.body || {};
+            const { deviceId, deviceModel } = getDeviceSignals(req);
+            const result = await authService.userVerifyMsg91Token({
+                accessToken,
+                extension,
+                mobile,
+                deviceId,
+                deviceModel,
+                referralCode,
+            });
+            return ResponseWrapper.success(res, result, 'MSG91 phone login successful');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error);
+        }
+    });
+
     /**
      * @swagger
      * /app/auth/google:
