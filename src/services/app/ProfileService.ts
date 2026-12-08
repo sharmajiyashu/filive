@@ -23,7 +23,7 @@ import { ensureUserReferralCode, getReferralDeepLink } from '../../utils/referra
 import { ACTIVE_STORE_POPULATE, formatUserActiveStoreItems } from '../../utils/activeStorePopulate';
 import { resolveCountryFromSignals } from '../../utils/phoneCountry';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
-import { isHostInRoom } from '../../utils/roomPresence';
+import { isHostInRoom, findActivePartyRoomsForUsers, formatPartyRoomSummary } from '../../utils/roomPresence';
 import { AppSettingService } from '../common/AppSettingService';
 
 @Service()
@@ -176,17 +176,25 @@ export class ProfileService {
     const isLiveStreamActive = activeLive && isHostInRoom(userId, activeLive.channelName);
     const resolvedLiveStream = isLiveStreamActive ? activeLive : null;
 
-    const { LiveStreamService } = await import('./LiveStreamService');
-    const liveStreamService = Container.get(LiveStreamService);
-    const activeParty = await liveStreamService.getActiveRoomForHost(userId, 'party_room');
-    if (activeParty) {
-      activeParty.isMine = true;
+    const activePartyMap = await findActivePartyRoomsForUsers([userId]);
+    const activePartyDoc = activePartyMap.get(userId.toString());
+    let resolvedPartyRoom: any = null;
+    if (activePartyDoc) {
+      resolvedPartyRoom = formatPartyRoomSummary(activePartyDoc, userId, userId);
+    } else {
+      const { LiveStreamService } = await import('./LiveStreamService');
+      const liveStreamService = Container.get(LiveStreamService);
+      const ownParty = await liveStreamService.getActiveRoomForHost(userId, 'party_room');
+      if (ownParty) {
+        ownParty.isMine = true;
+      }
+      const isPartyActive = ownParty &&
+        (ownParty.status === 'live' || (ownParty as any).isLive === true) &&
+        isHostInRoom(userId, ownParty.channelName);
+      resolvedPartyRoom = isPartyActive ? ownParty : null;
     }
 
-    const isPartyActive = activeParty &&
-      (activeParty.status === 'live' || (activeParty as any).isLive === true) &&
-      isHostInRoom(userId, activeParty.channelName);
-    const resolvedPartyRoom = isPartyActive ? activeParty : null;
+    const isPartyActive = Boolean(resolvedPartyRoom);
 
     const isFemale = String(profile.gender || '').trim().toLowerCase() === 'female';
     const appSettingService = Container.get(AppSettingService);

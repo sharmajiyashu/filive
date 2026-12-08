@@ -135,10 +135,14 @@ export default (router: Router) => {
       const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay', 'cashfree'
       const status = req.query.status?.toString();
 
-      const query: any = { type: { $in: ['recharge', 'recharge_bonus'] } };
+      const query: any = {
+        type: { $in: ['recharge', 'recharge_bonus'] },
+        status: { $nin: NON_COMPLETED_COIN_STATUSES },
+      };
 
-      if (status && status !== 'all') {
-        query.status = status;
+      if (status && status !== 'all' && status !== 'completed') {
+        // Failed/pending recharges are excluded from recharge history by design
+        query.status = '__exclude_non_completed_recharges__';
       }
 
       // Gateway filter

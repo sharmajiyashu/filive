@@ -10,6 +10,7 @@ import Call from '../../models/Call';
 import { assertUsersNotBlocked } from '../../utils/blockCheck';
 import AppLogger from '../../api/loaders/logger';
 import { FirebasePushService } from '../common/FirebasePushService';
+import { findActivePartyRoomsForUsers, formatPartyRoomSummary } from '../../utils/roomPresence';
 
 @Service()
 export class ChatService {
@@ -375,6 +376,11 @@ export class ChatService {
       if (call.receiverId) busyUserSet.add(call.receiverId.toString());
     });
 
+    const partyRoomByUserId = await findActivePartyRoomsForUsers(
+      allParticipantIds.map((id) => id.toString()),
+      io
+    );
+
     let data = await Promise.all(
       chats.map(async (chat) => {
         const lastMessage = await Message.findOne({ chatId: chat._id, deletedAt: { $exists: false } })
@@ -421,6 +427,7 @@ export class ChatService {
         let userStatus: 'online' | 'busy' | 'offline' = 'offline';
         let otherParticipantDetails = null;
         let otherParticipantIdStr = '';
+        let otherPartyRoom: any = null;
 
         if (otherParticipant && otherParticipant.userId) {
           const otherUser = (otherParticipant.userId as any).toObject
@@ -439,13 +446,21 @@ export class ChatService {
           isBusy = busyUserSet.has(otherParticipantIdStr);
           userStatus = isBusy ? 'busy' : (isOnline ? 'online' : 'offline');
 
+          const activePartyDoc = otherParticipantIdStr
+            ? partyRoomByUserId.get(otherParticipantIdStr)
+            : null;
+          otherPartyRoom = activePartyDoc
+            ? formatPartyRoomSummary(activePartyDoc, otherParticipantIdStr, userId)
+            : null;
+
           otherParticipantDetails = {
             id: otherParticipantIdStr,
             ...otherUser,
             isOnline,
             isBusy,
             status: userStatus,
-            userStatus
+            userStatus,
+            partyRoom: otherPartyRoom,
           };
         }
 
@@ -601,6 +616,7 @@ export class ChatService {
           lastMessageType: lastMessage?.type || null,
           agencyHostRequest,
           userId: otherParticipantIdStr || null,
+          partyRoom: otherPartyRoom,
           otherParticipant: otherParticipantDetails,
           participants: formattedParticipants,
           isBlocked,
@@ -657,6 +673,11 @@ export class ChatService {
         .populate('profileImage')
         .limit(20);
 
+      const globalPartyRoomByUserId = await findActivePartyRoomsForUsers(
+        globalUsers.map((u: any) => u._id.toString()),
+        io
+      );
+
       for (const globalUser of globalUsers) {
         const globalUserIdStr = globalUser._id.toString();
         const alreadyInChats = data.some(
@@ -696,6 +717,11 @@ export class ChatService {
           const globalUserProfileImg = globalUserObj.profileImage || defaultImg;
           const itemMediaUrl = (isSystem && isFivo) ? '' : (globalUserProfileImg ? ((globalUserProfileImg as any).url || globalUserProfileImg) : '');
 
+          const globalPartyDoc = globalPartyRoomByUserId.get(globalUserIdStr);
+          const globalPartyRoom = globalPartyDoc
+            ? formatPartyRoomSummary(globalPartyDoc, globalUserIdStr, userId)
+            : null;
+
           data.push({
             id: existingSingleChat ? existingSingleChat._id : (null as any),
             type: 'private',
@@ -719,13 +745,15 @@ export class ChatService {
             lastMessageType: null,
             agencyHostRequest: null,
             userId: globalUserIdStr,
+            partyRoom: globalPartyRoom,
             otherParticipant: {
               id: globalUserIdStr,
               ...globalUserObj,
               profileImage: globalUserProfileImg,
               isOnline,
               status: userStatus,
-              userStatus
+              userStatus,
+              partyRoom: globalPartyRoom,
             },
             participants: [
               { userId: userObjectId as any, role: 'admin', isMuted: false, isPinned: false, joinedAt: new Date() },

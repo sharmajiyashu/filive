@@ -21,7 +21,7 @@ import { LevelService } from './LevelService';
 import { withDefaultAlbum } from './profileDefaults';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { resolveCountryUserFilter } from '../../utils/countryFilter';
-import { isHostInRoom } from '../../utils/roomPresence';
+import { isHostInRoom, findActivePartyRoomsForUsers, formatPartyRoomSummary } from '../../utils/roomPresence';
 import { AppSettingService } from '../common/AppSettingService';
 
 @Service()
@@ -192,22 +192,10 @@ export class UserService {
       }
     });
 
-    const userPartyRooms = await Room.find({
-      hostId: { $in: userObjectIds },
-      roomType: 'party_room',
-      status: 'live', // Only live party rooms
-    }).sort({ updatedAt: -1, createdAt: -1 });
-
-    const partyRoomByHostId = new Map<string, any>();
-    userPartyRooms.forEach((r: any) => {
-      const hId = r.hostId?.toString();
-      if (!hId || partyRoomByHostId.has(hId)) return;
-      const chName = r.channelName || '';
-      // Only attach party room if host is genuinely connected inside the room socket
-      if (isHostInRoom(hId, chName, ioInstance)) {
-        partyRoomByHostId.set(hId, r);
-      }
-    });
+    const partyRoomByUserId = await findActivePartyRoomsForUsers(
+      userObjectIds.map((id) => id.toString()),
+      ioInstance
+    );
 
     const formattedUsers = await Promise.all(userDocs.map(async (u: any) => {
       const uObj = u.toObject ? u.toObject() : u;
@@ -225,7 +213,7 @@ export class UserService {
       const charmCoins = Number(uObj.charmCoins || 0);
       const richLevelInfo = await this.levelService.getLevelInfoForCoins(wealthCoins, 'rich');
       const charmLevelInfo = await this.levelService.getLevelInfoForCoins(charmCoins, 'charm');
-      const pRoom = partyRoomByHostId.get(uid);
+      const pRoom = partyRoomByUserId.get(uid);
 
       return attachUserCountryAndAge({
         ...uObj,
@@ -253,16 +241,7 @@ export class UserService {
         richLevelInfo,
         charmLevelInfo,
         levelInfo: richLevelInfo,
-        partyRoom: pRoom ? {
-          _id: pRoom._id,
-          id: pRoom._id,
-          roomId: pRoom.roomId,
-          title: pRoom.title,
-          channelName: pRoom.channelName,
-          roomType: pRoom.roomType,
-          status: pRoom.status,
-          viewerCount: pRoom.viewerCount || 0
-        } : null,
+        partyRoom: formatPartyRoomSummary(pRoom, uid, currentUserId),
       });
     }));
 
@@ -503,15 +482,6 @@ export class UserService {
     const isLiveStreamActive = activeLive && isHostInRoom(uidStr, activeLive.channelName, ioInstance);
     const resolvedLiveStream = isLiveStreamActive ? activeLive : null;
 
-    const { LiveStreamService } = await import('./LiveStreamService');
-    const liveStreamService = Container.get(LiveStreamService);
-    const activeParty = await liveStreamService.getActiveRoomForHost(user._id.toString(), 'party_room');
-    if (activeParty && currentUserId) {
-      const isMine = currentUserId.toString() === user._id.toString();
-      activeParty.isMine = isMine;
-      activeParty.isFollowingRoom = !isMine;
-    }
-
     // Fetch user's weekly ranking
     let weeklyRank: number | null = null;
     try {
@@ -522,15 +492,20 @@ export class UserService {
       weeklyRank = null;
     }
 
-    // Check if the host is genuinely live in party room
+    // Check if the user is genuinely live in ANY party room (host OR seated/watching someone else's room)
     let resolvedPartyRoom: any = null;
-    if (activeParty && (activeParty.status === 'live' || (activeParty as any).isLive === true)) {
-      if (isHostInRoom(uidStr, activeParty.channelName, ioInstance)) {
-        resolvedPartyRoom = {
-          ...activeParty,
-          status: 'live',
-          isLive: true,
-        };
+    const activePartyMap = await findActivePartyRoomsForUsers([uidStr], ioInstance);
+    const activePartyDoc = activePartyMap.get(uidStr);
+    if (activePartyDoc) {
+      resolvedPartyRoom = formatPartyRoomSummary(activePartyDoc, uidStr, currentUserId);
+    } else {
+      const { LiveStreamService } = await import('./LiveStreamService');
+      const liveStreamService = Container.get(LiveStreamService);
+      const activeParty = await liveStreamService.getActiveRoomForHost(user._id.toString(), 'party_room');
+      if (activeParty && (activeParty.status === 'live' || (activeParty as any).isLive === true)) {
+        if (isHostInRoom(uidStr, activeParty.channelName, ioInstance)) {
+          resolvedPartyRoom = formatPartyRoomSummary(activeParty, uidStr, currentUserId);
+        }
       }
     }
 

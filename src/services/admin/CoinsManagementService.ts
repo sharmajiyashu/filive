@@ -165,9 +165,18 @@ export class CoinsManagementService {
       }
     }
 
-    // Filter by Status (completed, pending, failed, cancelled)
+    // Filter by Status: exclude pending/failed/cancelled by default so uncompleted recharges do not pollute history
     if (params.status && params.status !== 'all') {
-      query.status = params.status;
+      if (params.status === 'completed') {
+        query.status = { $nin: NON_COMPLETED_COIN_STATUSES };
+      } else if (NON_COMPLETED_COIN_STATUSES.includes(params.status as any)) {
+        query.status = params.status;
+        query.type = { $nin: ['recharge', 'recharge_bonus', 'coin_purchase', 'purchase', 'custom_recharge'] };
+      } else {
+        query.status = params.status;
+      }
+    } else {
+      query.status = { $nin: NON_COMPLETED_COIN_STATUSES };
     }
 
     // Filter by Gateway

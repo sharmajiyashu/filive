@@ -903,35 +903,7 @@ export class CoinService {
       throw new Error(`Razorpay Error: ${errMsg}`);
     }
 
-    // Save pending recharge transaction to CoinHistory so Admin & User can track the status
-    const pendingBonusCoins = audience === 'seller' ? 0 : Math.max(0, Number(pkg.bonus || 0));
-    try {
-      await CoinHistory.create({
-        userId,
-        packageId: pkg._id,
-        amount: pkg.coins,
-        baseCoins: pkg.coins,
-        bonusCoins: pendingBonusCoins,
-        type: 'recharge',
-        wallet: audience === 'seller' ? 'coinSellerCoins' : 'coins',
-        status: 'pending',
-        paymentGateway: 'Razorpay',
-        transactionId: order.id,
-        receipt: receiptId,
-        razorpayOrderId: order.id,
-        description: pendingBonusCoins > 0
-          ? `Recharge initiated for ${pkg.name} (${pkg.coins} + ${pendingBonusCoins} Bonus coins) via Razorpay | Ref: ${receiptId}`
-          : `Recharge initiated for ${pkg.name} (${pkg.coins} coins) via Razorpay | Ref: ${receiptId}`,
-        originalUsdPrice: usdPrice,
-        localCurrency: userCountry.currencyCode,
-        localAmount: localConverted.localPrice,
-        exchangeRate: localConverted.exchangeRate,
-        chargedCurrency: 'INR',
-        chargedAmount: inrAmount,
-      });
-    } catch (histErr: any) {
-      AppLogger.warn(`[CoinService:createRazorpayOrder] Failed to create pending CoinHistory: ${histErr?.message}`);
-    }
+    // Do not create pending CoinHistory before payment succeeds; CoinHistory is recorded only after successful payment verification and coin credit.
 
     return {
       orderId: order.id,
@@ -986,17 +958,10 @@ export class CoinService {
       .digest('hex');
 
     if (generatedSignature !== razorpaySignature) {
-      await CoinHistory.findOneAndUpdate(
-        { $or: [{ razorpayOrderId }, { transactionId: razorpayOrderId }] },
-        {
-          $set: {
-            status: 'failed',
-            razorpayPaymentId,
-            razorpaySignature,
-            failureReason: 'Invalid Razorpay signature. Payment verification failed.',
-          },
-        }
-      ).catch(() => {});
+      await CoinHistory.deleteMany({
+        $or: [{ razorpayOrderId }, { transactionId: razorpayOrderId }],
+        status: { $ne: 'completed' },
+      }).catch(() => {});
       throw new Error('Invalid Razorpay signature. Payment verification failed.');
     }
 
@@ -1131,17 +1096,10 @@ export class CoinService {
         );
       });
     } catch (txError: any) {
-      await CoinHistory.findOneAndUpdate(
-        { $or: [{ razorpayOrderId }, { transactionId: razorpayOrderId }] },
-        {
-          $set: {
-            status: 'failed',
-            razorpayPaymentId,
-            razorpaySignature,
-            failureReason: txError?.message || 'Transaction credit failed',
-          },
-        }
-      ).catch(() => {});
+      await CoinHistory.deleteMany({
+        $or: [{ razorpayOrderId }, { transactionId: razorpayOrderId }],
+        status: { $ne: 'completed' },
+      }).catch(() => {});
       throw txError;
     }
 
@@ -1352,16 +1310,13 @@ export class CoinService {
         `Razorpay order status is '${order.status}' (${order.attempts} attempts)`;
 
       if (historyRecord && historyRecord.status !== 'completed') {
-        historyRecord.status = order.status === 'attempted' && failedPayment ? 'failed' : historyRecord.status;
-        historyRecord.failureReason = reason;
-        if (failedPayment?.id) historyRecord.razorpayPaymentId = failedPayment.id;
-        await historyRecord.save();
+        await CoinHistory.deleteOne({ _id: historyRecord._id, status: { $ne: 'completed' } }).catch(() => {});
       }
 
       return {
         orderId,
         orderStatus: order.status,
-        paymentStatus: historyRecord?.status || (failedPayment ? 'failed' : 'pending'),
+        paymentStatus: failedPayment ? 'failed' : 'pending',
         failureReason: reason,
         message: `Order status on Razorpay is '${order.status}'. Payment not completed.`,
         order,
@@ -1371,7 +1326,7 @@ export class CoinService {
   }
 
   /**
-   * Client-side failure/cancellation reporter
+   * Client-side failure/cancellation reporter (cleans up any non-completed draft without storing failed recharges in history)
    */
   async recordRazorpayFailure(
     userId: string,
@@ -1379,19 +1334,11 @@ export class CoinService {
     failureReason: string,
     razorpayPaymentId?: string
   ) {
-    const history = await CoinHistory.findOne({
+    await CoinHistory.deleteMany({
       userId,
       $or: [{ razorpayOrderId }, { transactionId: razorpayOrderId }],
-    });
-    if (history) {
-      if (history.status !== 'completed') {
-        history.status = 'failed';
-        history.failureReason = failureReason || 'Payment failed or cancelled';
-        if (razorpayPaymentId) history.razorpayPaymentId = razorpayPaymentId;
-        await history.save();
-      }
-      return history;
-    }
+      status: { $ne: 'completed' },
+    }).catch(() => {});
     return null;
   }
 
