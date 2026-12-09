@@ -352,29 +352,75 @@ export class AuthenticationService {
         };
     }
 
+    private buildMobileCandidates(raw: string): string[] {
+        const cleaned = (raw || '').toString().replace(/[\s\-\+]/g, '');
+        if (!cleaned) return [];
+        return Array.from(new Set([
+            raw.trim(),
+            cleaned,
+            `+${cleaned}`,
+            cleaned.slice(-10),
+            `91${cleaned.slice(-10)}`,
+            `+91${cleaned.slice(-10)}`,
+        ].filter(Boolean)));
+    }
+
+    /**
+     * Checks whether a mobile number is already registered and whether a login password is set.
+     */
+    async checkPhoneAvailability(extension: string, mobile: string): Promise<{
+        exists: boolean;
+        hasPassword: boolean;
+        isBlocked: boolean;
+        isDeleted: boolean;
+        name: string;
+    }> {
+        const extDigits = (extension || '').toString().replace(/\D/g, '');
+        const mobileDigits = (mobile || '').toString().replace(/\D/g, '');
+        if (mobileDigits.length < 7 || mobileDigits.length > 15) {
+            throw new Error('Mobile number must be 7 to 15 digits');
+        }
+        const candidates = this.buildMobileCandidates(`${extDigits}${mobileDigits}`);
+        const user = await User.findOne({
+            userRole: 'user',
+            isPermanentlyDeleted: { $ne: true },
+            mobile: { $in: candidates },
+        }).select('name password isBlocked isDeleted');
+
+        return {
+            exists: Boolean(user),
+            hasPassword: Boolean(user?.password && user.password.length > 0),
+            isBlocked: Boolean(user?.isBlocked),
+            isDeleted: Boolean(user?.isDeleted),
+            name: user?.name || '',
+        };
+    }
+
     async userLogin(
         identifier: string,
         password: string,
         appType: 'filive' | 'fivo' = 'filive',
         deviceId?: string,
         deviceModel?: string
-    ): Promise<{ token: string; user: IUser; isPendingDeletion?: boolean; deletionDetails?: any }> {
+    ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         const cleanIdent = (identifier || '').trim();
+        const mobileCandidates = this.buildMobileCandidates(cleanIdent);
         const user = await User.findOne({
             userRole: 'user',
+            isPermanentlyDeleted: { $ne: true },
             $or: [
                 { email: cleanIdent.toLowerCase() },
-                { mobile: cleanIdent }
+                ...(mobileCandidates.length > 0 ? [{ mobile: { $in: mobileCandidates } }] : [])
             ]
         }).populate('profileImage').populate('countryId');
 
         if (!user || !user.password) {
-            throw new Error('Invalid email/mobile or password');
+            throw new Error('Invalid phone/email or password');
         }
 
         const isPasswordValid = await bcrypt.compare(password, user.password);
         if (!isPasswordValid) {
-            throw new Error('Invalid email/mobile or password');
+            throw new Error('Invalid phone/email or password');
         }
 
         if (deviceId) {
@@ -401,21 +447,28 @@ export class AuthenticationService {
         const followersCount = await Follow.countDocuments({ followingId: user._id, status: 'accepted' });
         const followingCount = await Follow.countDocuments({ followerId: user._id, status: 'accepted' });
         const { referralCode } = await ensureUserReferralCode(user);
+        const deepLink = await getReferralDeepLink(referralCode);
 
         const userObj: any = normalizeCoinSellerFlags(user.toObject());
+        const hasPassword = Boolean(user.password && user.password.length > 0);
+        delete userObj.password;
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
         if (typeof userObj.coins === 'number') userObj.coins = Math.round(userObj.coins);
 
         return {
             token,
+            isNewUser: false,
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
                 ...userObj,
+                hasPassword,
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
                 referralCode,
+                referCode: referralCode,
+                deepLink,
                 followersCount,
                 followingCount
             } as any
@@ -716,14 +769,7 @@ export class AuthenticationService {
         appType: 'filive' | 'fivo' = 'filive'
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         const cleanMobile = phoneNumber.replace(/[\s\-\+]/g, '');
-        const candidateNumbers = Array.from(new Set([
-            phoneNumber,
-            cleanMobile,
-            `+${cleanMobile}`,
-            cleanMobile.slice(-10),
-            `91${cleanMobile.slice(-10)}`,
-            `+91${cleanMobile.slice(-10)}`
-        ]));
+        const candidateNumbers = this.buildMobileCandidates(phoneNumber);
 
         let user = await User.findOne({
             mobile: { $in: candidateNumbers }
@@ -792,6 +838,8 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(userRefCode);
 
         const userObj: any = normalizeCoinSellerFlags(user.toObject());
+        const hasPassword = Boolean(user.password && user.password.length > 0);
+        delete userObj.password;
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
         if (typeof userObj.coins === 'number') userObj.coins = Math.round(userObj.coins);
 
@@ -802,6 +850,7 @@ export class AuthenticationService {
             deletionDetails: deletionStatus,
             user: {
                 ...userObj,
+                hasPassword,
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
@@ -1187,6 +1236,23 @@ export class AuthenticationService {
                 user.name = resolvedName;
                 hasChanges = true;
             }
+
+            if (!user.countryId || !(user.country && String(user.country).trim())) {
+                const resolvedCountry = await resolveCountryFromSignals({
+                    countryId: payload.countryId,
+                    countryCode: payload.countryCode,
+                    extension: payload.extension,
+                    ipCountry: payload.ipCountry,
+                });
+                if (resolvedCountry?.countryId) {
+                    user.countryId = resolvedCountry.countryId;
+                    user.country = resolvedCountry.country;
+                    user.countryCode = resolvedCountry.country;
+                    user.nationality = resolvedCountry.country;
+                    hasChanges = true;
+                }
+            }
+
             if (user.videoVerificationStatus === 'approved' && !user.isVerified) {
                 user.isVerified = true;
                 hasChanges = true;
@@ -1205,6 +1271,7 @@ export class AuthenticationService {
             }
             user.lastLoginAt = new Date();
             await user.save();
+            await user.populate('countryId');
         } else {
             // New user registration via Google
             isNewUser = true;
@@ -1251,6 +1318,8 @@ export class AuthenticationService {
                 isVerified: false,
                 countryId: resolvedCountry?.countryId,
                 country: resolvedCountry?.country,
+                countryCode: resolvedCountry?.country,
+                nationality: resolvedCountry?.country,
                 lastLoginAt: new Date(),
                 registerIn: appType,
                 loginIn: appType,
@@ -1262,6 +1331,7 @@ export class AuthenticationService {
                 }
             });
 
+            await user.populate('countryId');
             await ensureUserReferralCode(user);
 
             // Process referral reward
@@ -1282,13 +1352,18 @@ export class AuthenticationService {
         const { referralCode } = await ensureUserReferralCode(user);
         const deepLink = await getReferralDeepLink(referralCode);
 
+        const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        const hasPassword = Boolean(rawUserObj.password);
+        delete rawUserObj.password;
+
         return {
             token,
             isNewUser,
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...normalizeCoinSellerFlags(user.toObject()),
+                ...rawUserObj,
+                hasPassword,
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
@@ -1483,13 +1558,18 @@ export class AuthenticationService {
         const { referralCode } = await ensureUserReferralCode(user);
         const deepLink = await getReferralDeepLink(referralCode);
 
+        const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        const hasPassword = Boolean(rawUserObj.password);
+        delete rawUserObj.password;
+
         return {
             token,
             isNewUser,
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...normalizeCoinSellerFlags(user.toObject()),
+                ...rawUserObj,
+                hasPassword,
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,
@@ -1660,13 +1740,18 @@ export class AuthenticationService {
         const { referralCode } = await ensureUserReferralCode(user);
         const deepLink = await getReferralDeepLink(referralCode);
 
+        const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        const hasPassword = Boolean(rawUserObj.password);
+        delete rawUserObj.password;
+
         return {
             token,
             isNewUser,
             isPendingDeletion: deletionStatus.isPendingDeletion,
             deletionDetails: deletionStatus,
             user: {
-                ...normalizeCoinSellerFlags(user.toObject()),
+                ...rawUserObj,
+                hasPassword,
                 isDeleted: user.isDeleted,
                 deletionReason: user.deletionReason,
                 deletionDetails: deletionStatus,

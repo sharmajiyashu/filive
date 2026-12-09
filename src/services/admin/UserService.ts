@@ -1,5 +1,6 @@
 import { Service, Container, Inject } from 'typedi';
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
 import User from '../../models/User';
 import { BannedDevice } from '../../models/BannedDevice';
 import AgencyHost from '../../models/AgencyHost';
@@ -741,6 +742,16 @@ export class UserService {
 
     if (updateData.bio !== undefined) {
       user.bio = typeof updateData.bio === 'string' ? updateData.bio.trim() : updateData.bio;
+    }
+
+    if (updateData.password !== undefined) {
+      const rawPass = typeof updateData.password === 'string' ? updateData.password.trim() : '';
+      if (rawPass) {
+        if (rawPass.length < 6) {
+          throw new Error('Password must be at least 6 characters long');
+        }
+        user.password = await bcrypt.hash(rawPass, 10);
+      }
     }
 
     if (updateData.coins !== undefined && !Number.isNaN(Number(updateData.coins))) {

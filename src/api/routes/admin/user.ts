@@ -495,6 +495,8 @@ export default (router: Router) => {
         },
       });
       userObj.album = await withDefaultAlbum(userObj.album || []);
+      (userObj as any).hasPassword = Boolean(user.password && user.password.length > 0);
+      delete (userObj as any).password;
 
       return ResponseWrapper.success(res, {
         user: userObj,

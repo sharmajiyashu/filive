@@ -1,4 +1,5 @@
 import FriendRequest from '../../models/FriendRequest';
+import bcrypt from 'bcrypt';
 import { Service, Container } from 'typedi';
 import mongoose from 'mongoose';
 import User from '../../models/User';
@@ -135,7 +136,8 @@ export class ProfileService {
       }
     }
 
-    const profileData = await attachUserCountryAndAge(await applyProfileDefaultsWithAlbum(formattedProfile || profile));
+    const profileData: any = await attachUserCountryAndAge(await applyProfileDefaultsWithAlbum(formattedProfile || profile));
+    delete profileData.password;
     const { referralCode } = await ensureUserReferralCode(profile);
     const deepLink = await getReferralDeepLink(referralCode);
 
@@ -221,6 +223,7 @@ export class ProfileService {
 
     return {
       ...profileData,
+      hasPassword: Boolean(profile.password && profile.password.length > 0),
       canUpdateCallPrice: isFemale,
       showMyCallPrice: isFemale,
       showCallPriceOption: isFemale,
@@ -351,6 +354,18 @@ export class ProfileService {
     const existingUser = await User.findById(userId);
     if (!existingUser) throw new Error('USER_NOT_FOUND');
 
+    if (data.password !== undefined) {
+      const rawPassword = typeof data.password === 'string' ? data.password.trim() : '';
+      if (!rawPassword) {
+        delete data.password;
+      } else {
+        if (rawPassword.length < 6) {
+          throw new Error('Password must be at least 6 characters long');
+        }
+        data.password = await bcrypt.hash(rawPassword, 10);
+      }
+    }
+
     const isChangingCallSettings = data.voiceCallPrice !== undefined ||
       data.videoCallPrice !== undefined ||
       data.audioCallChargePerMinute !== undefined ||
@@ -460,12 +475,19 @@ export class ProfileService {
       delete data.career;
     }
 
-    // Strict Nationality / Country Lock: Once country/nationality is set, user cannot change it.
+    // Strict Nationality / Country Lock: Once country/nationality is set, user cannot change it
+    // (except while a social-login user is completing initial registration with DOB on ProfileInfoScreen).
+    const isCompletingInitialSocialProfile =
+      existingUser.authProvider !== 'phone' &&
+      !existingUser.mobile &&
+      !existingUser.dob &&
+      Boolean(data.dob);
+
     const isCountryLocked = Boolean(
       existingUser.countryId ||
       (existingUser.country && String(existingUser.country).trim() !== '') ||
       (existingUser.nationality && String(existingUser.nationality).trim() !== '')
-    );
+    ) && !isCompletingInitialSocialProfile;
 
     if (isCountryLocked) {
       delete data.countryId;

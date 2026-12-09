@@ -150,6 +150,37 @@ export default (router: Router) => {
      *       200:
      *         description: Firebase phone login successful
      */
+    router.post('/auth/check-phone', async (req: Request, res: Response) => {
+        try {
+            const { extension, mobile } = req.body || {};
+            const result = await authService.checkPhoneAvailability(extension || '91', mobile);
+            return ResponseWrapper.success(res, result, 'Phone availability checked successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error);
+        }
+    });
+
+    router.post('/auth/login', async (req: Request, res: Response) => {
+        try {
+            const { identifier, email, mobile, extension, password, appType } = req.body || {};
+            const resolvedIdent = (identifier || email || (mobile ? `${extension || ''}${mobile}` : '')).toString().trim();
+            if (!resolvedIdent || !password) {
+                return ResponseWrapper.error(res, 'Phone/email and password are required', 400);
+            }
+            const { deviceId, deviceModel } = getDeviceSignals(req);
+            const result = await authService.userLogin(
+                resolvedIdent,
+                password.toString(),
+                appType === 'fivo' ? 'fivo' : 'filive',
+                deviceId,
+                deviceModel
+            );
+            return ResponseWrapper.success(res, result, 'Login successful');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error);
+        }
+    });
+
     router.post('/auth/firebase-phone-login', async (req: Request, res: Response) => {
         try {
             const { idToken, referralCode } = req.body || {};
