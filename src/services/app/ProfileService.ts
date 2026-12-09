@@ -475,19 +475,12 @@ export class ProfileService {
       delete data.career;
     }
 
-    // Strict Nationality / Country Lock: Once country/nationality is set, user cannot change it
-    // (except while a social-login user is completing initial registration with DOB on ProfileInfoScreen).
-    const isCompletingInitialSocialProfile =
-      existingUser.authProvider !== 'phone' &&
-      !existingUser.mobile &&
-      !existingUser.dob &&
-      Boolean(data.dob);
-
+    // Strict Nationality / Country Lock: Once country/nationality is set, user cannot change it.
     const isCountryLocked = Boolean(
       existingUser.countryId ||
       (existingUser.country && String(existingUser.country).trim() !== '') ||
       (existingUser.nationality && String(existingUser.nationality).trim() !== '')
-    ) && !isCompletingInitialSocialProfile;
+    );
 
     if (isCountryLocked) {
       delete data.countryId;

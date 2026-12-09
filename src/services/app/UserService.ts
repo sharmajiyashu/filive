@@ -38,6 +38,8 @@ export class UserService {
   ) {
     let query: any = {
       userRole: 'user',
+      isBlocked: { $ne: true },
+      isDeleted: { $ne: true },
     };
 
     const hasSearch = Boolean(search && search.trim() !== '');

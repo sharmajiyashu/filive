@@ -933,13 +933,14 @@ export class LiveStreamService {
   }
 
   public async findRoomByChannelOrAny(channelName?: string, requesterOrHostId?: string) {
-    const clean = channelName ? channelName.replace(/^(live_)+/, '') : '';
+    const clean = channelName ? channelName.replace(/^(live_|room_)+/, '') : '';
     const variants: string[] = [];
     if (channelName) variants.push(channelName);
     if (clean && clean !== channelName) variants.push(clean);
     if (clean) {
       variants.push(`live_${clean}`);
       variants.push(`live_live_${clean}`);
+      variants.push(`room_${clean}`);
     }
 
     let room: any = null;
@@ -2242,19 +2243,23 @@ export class LiveStreamService {
         roomObj.viewerCount = roomObj.viewerCount || 0;
       }
       roomObj.totalMember = roomObj.roomFollowerCount || roomObj.viewerCount || 0;
-      roomObj.maxSeats = roomObj.maxSeats || (Array.isArray(roomObj.seats) && roomObj.seats.length > 0 ? roomObj.seats.length : 20);
+      roomObj.maxSeats = roomObj.maxSeats && roomObj.maxSeats > 0
+        ? roomObj.maxSeats
+        : (Array.isArray(roomObj.seats) && roomObj.seats.length > 0 ? roomObj.seats.length : 10);
       if (Array.isArray(roomObj.seats)) {
-        roomObj.seats = roomObj.seats.map((seat: any) => {
-          const s = seat?.toObject ? seat.toObject() : { ...seat };
-          if (s.userId && typeof s.userId === 'object') {
-            const u = s.userId.toObject ? s.userId.toObject() : { ...s.userId };
-            if (u.profileImage && typeof u.profileImage === 'object' && u.profileImage.url) {
-              u.profileImageUrl = { url: u.profileImage.url };
+        roomObj.seats = roomObj.seats
+          .map((seat: any) => {
+            const s = seat?.toObject ? seat.toObject() : { ...seat };
+            if (s.userId && typeof s.userId === 'object') {
+              const u = s.userId.toObject ? s.userId.toObject() : { ...s.userId };
+              if (u.profileImage && typeof u.profileImage === 'object' && u.profileImage.url) {
+                u.profileImageUrl = { url: u.profileImage.url };
+              }
+              s.userId = u;
             }
-            s.userId = u;
-          }
-          return s;
-        });
+            return s;
+          })
+          .sort((a: any, b: any) => (Number(a?.seatIndex ?? 0) - Number(b?.seatIndex ?? 0)));
       }
       roomObj.isMine = currentUserId && roomObj.hostId?._id ? roomObj.hostId._id.toString() === currentUserId.toString() : false;
       roomObj.isFollowingRoom = false;
@@ -2357,7 +2362,9 @@ export class LiveStreamService {
     roomObj.isFollowingRoom = isFollowingRoom;
     roomObj.roomFollowerCount = roomObj.roomFollowerCount || 0;
     roomObj.totalMember = roomObj.roomFollowerCount || 0;
-    roomObj.maxSeats = (roomObj.seats && roomObj.seats.length > 0) ? roomObj.seats.length : 10;
+    const hasExplicitRoomMax = typeof roomObj.maxSeats === 'number' && roomObj.maxSeats > 0;
+    const seatsLen = Array.isArray(roomObj.seats) ? roomObj.seats.length : 0;
+    roomObj.maxSeats = hasExplicitRoomMax ? roomObj.maxSeats : (seatsLen > 0 ? seatsLen : 10);
     roomObj.viewerCount = roomObj.viewerCount || 0;
     roomObj.totalGiftRevenue = roomObj.totalGiftRevenue || 0;
     roomObj.currentMusic = this.formatCurrentMusic(roomObj.currentMusic);
@@ -2387,7 +2394,7 @@ export class LiveStreamService {
         roomObj.roomTheme = roomSetting.roomTheme ?? null;
         roomObj.gameId = roomSetting.gameId ?? null;
         roomObj.muteAllSeats = roomSetting.muteAllSeats;
-        if (roomSetting.maxSeats && roomSetting.maxSeats > 0) {
+        if (!hasExplicitRoomMax && seatsLen === 0 && roomSetting.maxSeats && roomSetting.maxSeats > 0) {
           roomObj.maxSeats = roomSetting.maxSeats;
         }
         roomObj.announcement = roomSetting.announcement ?? null;
@@ -2403,6 +2410,31 @@ export class LiveStreamService {
         roomObj.roomAdmins = [];
         roomObj.roomAdmin = [];
       }
+    }
+
+    if (roomObj.roomType === 'party_room') {
+      const targetMax = (typeof roomObj.maxSeats === 'number' && roomObj.maxSeats > 0) ? roomObj.maxSeats : 10;
+      const byIndex = new Map<number, any>();
+      if (Array.isArray(roomObj.seats)) {
+        for (const s of roomObj.seats) {
+          const idx = Number(s?.seatIndex);
+          if (!Number.isNaN(idx) && idx >= 0 && idx < targetMax && !byIndex.has(idx)) {
+            byIndex.set(idx, s);
+          }
+        }
+      }
+      const normalizedSeats: any[] = [];
+      for (let i = 0; i < targetMax; i++) {
+        normalizedSeats.push(
+          byIndex.get(i) || {
+            seatIndex: i,
+            status: 'open',
+            isMuted: Boolean(roomObj.muteAllSeats),
+          }
+        );
+      }
+      roomObj.seats = normalizedSeats;
+      roomObj.maxSeats = targetMax;
     }
 
     if (!populatedRoomPhoto && roomObj.hostId?.profileImage) {
@@ -2680,21 +2712,30 @@ export class LiveStreamService {
     if (targetSeat.status === 'locked' || targetSeat.isLocked) throw new Error('Seat is locked');
 
     // If occupied by someone else
-    if (targetSeat.userId && targetSeat.userId.toString() !== userId) {
+    const targetOccupantId = targetSeat.userId
+      ? ((targetSeat.userId as any)._id ? (targetSeat.userId as any)._id.toString() : targetSeat.userId.toString())
+      : null;
+    if (targetOccupantId && targetOccupantId !== userId) {
       throw new Error('Seat is already occupied');
     }
 
     // Remove user from any other seat in this room
     for (const s of liveStream.seats) {
-      if (s.userId && s.userId.toString() === userId && s.seatIndex !== newSeatIndex) {
+      const sUserId = s.userId
+        ? ((s.userId as any)._id ? (s.userId as any)._id.toString() : s.userId.toString())
+        : null;
+      if (sUserId && sUserId === userId && s.seatIndex !== newSeatIndex) {
         s.userId = undefined;
         s.status = 'open';
+        s.occupiedAt = undefined;
       }
     }
 
-    // Assign to new seat
+    // Assign to new seat and keep seats sorted deterministically by seatIndex
     targetSeat.userId = new mongoose.Types.ObjectId(userId);
     targetSeat.status = 'occupied';
+    targetSeat.occupiedAt = new Date();
+    liveStream.seats.sort((a: any, b: any) => Number(a.seatIndex ?? 0) - Number(b.seatIndex ?? 0));
 
     liveStream.markModified('seats');
     try {

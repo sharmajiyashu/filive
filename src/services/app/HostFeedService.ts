@@ -330,23 +330,8 @@ export class HostFeedService {
     const { callerId, page = 1, limit = 10, callType, feedType } = params;
     const config = await this.getConfig();
 
-    // 1. Resolve caller details
-    const caller = await User.findById(callerId)
-      .select('country countryCode countryId mobile')
-      .populate('countryId')
-      .lean();
-
-    // If countryCode parameter is given and not "all", use it; otherwise use caller's country
-    let targetCountry = (params.countryCode || '').trim();
-    if (isAllCountries(targetCountry)) {
-      targetCountry = (
-        caller?.countryCode ||
-        caller?.country ||
-        (caller?.countryId as any)?.name ||
-        (caller?.countryId as any)?.code ||
-        ''
-      ).trim();
-    }
+    // Use country filter ONLY when user explicitly selected a country (matching Popular feed global behavior)
+    const targetCountry = (params.countryCode || '').trim();
 
     // 2. Resolve blocked users
     let excludedIds: any[] = [];
@@ -454,7 +439,7 @@ export class HostFeedService {
 
     const skip = (page - 1) * limit;
 
-    // Fetch hosts sorted by call score, recent login, and creation
+    // Fetch hosts sorted deterministically matching Popular feed ordering
     const topHosts = await User.find(queryToExecute)
       .select('userId name profileImage email bio isPremium gender country countryId countryCode nationality enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt callRankingScore newHostEligibleAt')
       .populate('profileImage')
@@ -464,8 +449,7 @@ export class HostFeedService {
       .limit(limit)
       .lean();
 
-    // Controlled tie-breaker shuffle for similarly scored hosts (within 3 points)
-    const shuffled = this.applyTieBreakerShuffle(topHosts);
+    const shuffled = topHosts;
 
     // Resolve near real-time live, busy, and online states
     const hostIds = shuffled.map((h: any) => h._id);
