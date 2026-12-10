@@ -142,6 +142,22 @@ export class AppSettingService {
     // Auto Translation Settings
     google_translate_api_key: process.env.GOOGLE_TRANSLATE_API_KEY || '',
     auto_translate_chat_enabled: true,
+
+    // Agora Video Quality Settings (Live Stream & 1-on-1 Video Call)
+    // Recommended HD defaults: 720x1280 @ 30fps, adaptive bitrate (0, minBitrate -1), high viewer stream
+    agora_live_video_width: 720,
+    agora_live_video_height: 1280,
+    agora_live_video_fps: 30,
+    agora_live_video_bitrate: 0,
+    agora_live_video_min_bitrate: -1,
+    agora_live_viewer_stream_type: 'high', // 'high' | 'low'
+    agora_live_degradation_preference: 'maintain_quality', // 'maintain_quality' | 'maintain_framerate' | 'maintain_balanced'
+    agora_call_video_width: 720,
+    agora_call_video_height: 1280,
+    agora_call_video_fps: 30,
+    agora_call_video_bitrate: 0,
+    agora_call_video_min_bitrate: -1,
+    agora_call_degradation_preference: 'maintain_quality', // 'maintain_quality' | 'maintain_framerate' | 'maintain_balanced'
   };
 
   async getSettings() {

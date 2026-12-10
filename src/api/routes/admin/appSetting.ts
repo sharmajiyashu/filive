@@ -236,6 +236,57 @@ export default (router: Router) => {
           payload.google_translate_api_key = String(payload.google_translate_api_key).trim();
         }
 
+        const clampInt = (val: any, min: number, max: number, fallback: number) => {
+          const n = Number(val);
+          if (!Number.isFinite(n)) return fallback;
+          return Math.min(max, Math.max(min, Math.round(n)));
+        };
+        const normalizeDegradation = (val: any) => {
+          const s = String(val || '').trim().toLowerCase();
+          if (s === 'maintain_framerate' || s === 'maintain_balanced') return s;
+          return 'maintain_quality';
+        };
+        if (payload.agora_live_video_width !== undefined) {
+          payload.agora_live_video_width = clampInt(payload.agora_live_video_width, 160, 1920, 720);
+        }
+        if (payload.agora_live_video_height !== undefined) {
+          payload.agora_live_video_height = clampInt(payload.agora_live_video_height, 160, 1920, 1280);
+        }
+        if (payload.agora_live_video_fps !== undefined) {
+          payload.agora_live_video_fps = clampInt(payload.agora_live_video_fps, 10, 60, 30);
+        }
+        if (payload.agora_live_video_bitrate !== undefined) {
+          payload.agora_live_video_bitrate = clampInt(payload.agora_live_video_bitrate, 0, 10000, 0);
+        }
+        if (payload.agora_live_video_min_bitrate !== undefined) {
+          payload.agora_live_video_min_bitrate = clampInt(payload.agora_live_video_min_bitrate, -1, 5000, -1);
+        }
+        if (payload.agora_live_viewer_stream_type !== undefined) {
+          payload.agora_live_viewer_stream_type =
+            String(payload.agora_live_viewer_stream_type).trim().toLowerCase() === 'low' ? 'low' : 'high';
+        }
+        if (payload.agora_live_degradation_preference !== undefined) {
+          payload.agora_live_degradation_preference = normalizeDegradation(payload.agora_live_degradation_preference);
+        }
+        if (payload.agora_call_video_width !== undefined) {
+          payload.agora_call_video_width = clampInt(payload.agora_call_video_width, 160, 1920, 720);
+        }
+        if (payload.agora_call_video_height !== undefined) {
+          payload.agora_call_video_height = clampInt(payload.agora_call_video_height, 160, 1920, 1280);
+        }
+        if (payload.agora_call_video_fps !== undefined) {
+          payload.agora_call_video_fps = clampInt(payload.agora_call_video_fps, 10, 60, 30);
+        }
+        if (payload.agora_call_video_bitrate !== undefined) {
+          payload.agora_call_video_bitrate = clampInt(payload.agora_call_video_bitrate, 0, 10000, 0);
+        }
+        if (payload.agora_call_video_min_bitrate !== undefined) {
+          payload.agora_call_video_min_bitrate = clampInt(payload.agora_call_video_min_bitrate, -1, 5000, -1);
+        }
+        if (payload.agora_call_degradation_preference !== undefined) {
+          payload.agora_call_degradation_preference = normalizeDegradation(payload.agora_call_degradation_preference);
+        }
+
         const parseArraySetting = (key: string) => {
           if (payload[key] !== undefined) {
             if (typeof payload[key] === 'string') {

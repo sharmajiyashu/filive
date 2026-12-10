@@ -22,13 +22,17 @@ export function formatLevelInfo(levelInfo: any) {
 export function formatCountryObject(country: any) {
   const obj = toPlainObject(country);
   if (!obj) return null;
+  const rawPhone = obj.phoneCode ?? obj.countryCode;
+  const numericDial = typeof rawPhone === 'number'
+    ? rawPhone
+    : (typeof rawPhone === 'string' && /^\d+$/.test(rawPhone.trim()) ? Number(rawPhone.trim()) : null);
   return {
     _id: obj._id,
     name: obj.name,
     code: obj.code,
     flag: obj.flag,
-    phoneCode: obj.phoneCode ?? obj.countryCode ?? null,
-    countryCode: obj.countryCode ?? obj.phoneCode ?? null,
+    phoneCode: numericDial,
+    countryCode: numericDial,
     currencySymbol: obj.currencySymbol ?? null,
     currencyCode: obj.currencyCode ?? null,
   };
@@ -108,7 +112,7 @@ export async function resolveCountryObject(user: InstanceType<typeof User> | Rec
       code,
       flag: rawUser.country_flag || null,
       phoneCode: null,
-      countryCode: code,
+      countryCode: null,
       currencySymbol: null,
       currencyCode: null,
     };
@@ -201,25 +205,29 @@ export async function attachUserCountryAndAge<T extends Record<string, any>>(
     payload.level = richLevelNum;
     payload.levelNumber = richLevelNum;
     payload.richLevel = richLevelNum;
-    payload.wealthLevel = wealthObj;
-    payload.charmLevel = charmObj;
+    payload.wealthLevel = richLevelNum;
+    payload.charmLevel = charmLevelNum;
+    payload.wealthLevelInfo = wealthObj;
+    payload.charmLevelMeta = charmObj;
     payload.wealthLevelNumber = richLevelNum;
     payload.charmLevelNumber = charmLevelNum;
     payload.richLevelInfo = formattedRich;
     payload.charmLevelInfo = formattedCharm;
     payload.levelInfo = formattedRich;
   } catch (err) {
-    payload.level = payload.level ?? 0;
-    payload.levelNumber = payload.levelNumber ?? 0;
-    payload.richLevel = payload.richLevel ?? 0;
-    payload.wealthLevelNumber = payload.wealthLevelNumber ?? 0;
-    payload.charmLevelNumber = payload.charmLevelNumber ?? 0;
-    payload.wealthLevel = typeof payload.wealthLevel === 'object' && payload.wealthLevel !== null
+    const fallbackWealth = typeof payload.wealthLevel === 'number'
       ? payload.wealthLevel
-      : { levelNumber: payload.wealthLevel ?? 0, name: 'Wealth Lv.0', color: '#CD7F32' };
-    payload.charmLevel = typeof payload.charmLevel === 'object' && payload.charmLevel !== null
+      : (typeof payload.wealthLevel?.levelNumber === 'number' ? payload.wealthLevel.levelNumber : (payload.wealthLevelNumber ?? 0));
+    const fallbackCharm = typeof payload.charmLevel === 'number'
       ? payload.charmLevel
-      : { levelNumber: payload.charmLevel ?? 0, name: 'Charm Lv.0', color: '#FF1F65' };
+      : (typeof payload.charmLevel?.levelNumber === 'number' ? payload.charmLevel.levelNumber : (payload.charmLevelNumber ?? 0));
+    payload.level = payload.level ?? fallbackWealth;
+    payload.levelNumber = payload.levelNumber ?? fallbackWealth;
+    payload.richLevel = payload.richLevel ?? fallbackWealth;
+    payload.wealthLevelNumber = payload.wealthLevelNumber ?? fallbackWealth;
+    payload.charmLevelNumber = payload.charmLevelNumber ?? fallbackCharm;
+    payload.wealthLevel = fallbackWealth;
+    payload.charmLevel = fallbackCharm;
   }
 
   return payload;
