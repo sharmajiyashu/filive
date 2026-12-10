@@ -18,6 +18,8 @@ export const verifyOtpSchema = z.object({
     extension: z.string().optional().default('91').transform(s => (s || '91').toString().replace(/[\s\-\+]/g, '')),
     mobile: z.string().transform(s => s.toString().replace(/[\s\-\+]/g, '')).refine(s => /^\d{7,15}$/.test(s), "Mobile number must be 7 to 15 digits"),
     otp: z.string().transform(s => s.toString().trim()).refine(s => /^\d{4,6}$/.test(s), "OTP must be 4 to 6 digits"),
+    countryId: z.string().optional(),
+    countryCode: z.string().optional(),
     appType: z.string().optional(),
     registerIn: z.string().optional(),
     loginIn: z.string().optional(),

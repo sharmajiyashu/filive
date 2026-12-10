@@ -117,10 +117,22 @@ export default (router: Router) => {
         validate(verifyOtpSchema, 'body'),
         async (req: Request, res: Response) => {
             try {
-                const { extension, mobile, otp } = req.body;
+                const { extension, mobile, otp, countryId, countryCode } = req.body;
                 const { deviceId, deviceModel } = getDeviceSignals(req);
                 const fullMobile = `${extension}${mobile}`;
-                const result = await authService.userVerifyOTP(fullMobile, otp, deviceId, deviceModel);
+                const result = await authService.userVerifyOTP(
+                    fullMobile,
+                    otp,
+                    deviceId,
+                    deviceModel,
+                    'filive',
+                    {
+                        countryId,
+                        countryCode,
+                        extension,
+                        ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                    }
+                );
                 return ResponseWrapper.success(res, result, 'OTP verified successfully');
             } catch (error: any) {
                 return ResponseWrapper.error(res, error);
@@ -162,7 +174,7 @@ export default (router: Router) => {
 
     router.post('/auth/login', async (req: Request, res: Response) => {
         try {
-            const { identifier, email, mobile, extension, password, appType } = req.body || {};
+            const { identifier, email, mobile, extension, password, appType, countryId, countryCode } = req.body || {};
             const resolvedIdent = (identifier || email || (mobile ? `${extension || ''}${mobile}` : '')).toString().trim();
             if (!resolvedIdent || !password) {
                 return ResponseWrapper.error(res, 'Phone/email and password are required', 400);
@@ -173,7 +185,13 @@ export default (router: Router) => {
                 password.toString(),
                 appType === 'fivo' ? 'fivo' : 'filive',
                 deviceId,
-                deviceModel
+                deviceModel,
+                {
+                    countryId,
+                    countryCode,
+                    extension,
+                    ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                }
             );
             return ResponseWrapper.success(res, result, 'Login successful');
         } catch (error: any) {
@@ -183,9 +201,21 @@ export default (router: Router) => {
 
     router.post('/auth/firebase-phone-login', async (req: Request, res: Response) => {
         try {
-            const { idToken, referralCode } = req.body || {};
+            const { idToken, referralCode, countryId, countryCode, extension } = req.body || {};
             const { deviceId, deviceModel } = getDeviceSignals(req);
-            const result = await authService.userVerifyFirebaseToken(idToken, deviceId, deviceModel, referralCode);
+            const result = await authService.userVerifyFirebaseToken(
+                idToken,
+                deviceId,
+                deviceModel,
+                referralCode,
+                'filive',
+                {
+                    countryId,
+                    countryCode,
+                    extension,
+                    ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                }
+            );
             return ResponseWrapper.success(res, result, 'Firebase phone login successful');
         } catch (error: any) {
             return ResponseWrapper.error(res, error);
@@ -194,12 +224,15 @@ export default (router: Router) => {
 
     router.post('/auth/msg91-phone-login', async (req: Request, res: Response) => {
         try {
-            const { accessToken, extension, mobile, referralCode } = req.body || {};
+            const { accessToken, extension, mobile, referralCode, countryId, countryCode } = req.body || {};
             const { deviceId, deviceModel } = getDeviceSignals(req);
             const result = await authService.userVerifyMsg91Token({
                 accessToken,
                 extension,
                 mobile,
+                countryId,
+                countryCode,
+                ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
                 deviceId,
                 deviceModel,
                 referralCode,

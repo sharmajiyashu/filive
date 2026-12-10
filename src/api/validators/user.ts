@@ -14,6 +14,7 @@ export const updateProfileSchema = z.object({
     return val;
   }, z.enum(['Male', 'Female', 'Other']).optional()),
   email: z.string().optional(),
+  password: z.string().optional(),
   dob: z.string().optional(),
   location: z.preprocess((val) => {
     if (typeof val === 'string') {

@@ -164,6 +164,39 @@ export async function resolveCountryFromSignals(signals: {
     }
   }
 
+  // Fallback: match active Country in MongoDB directly by phone/dial code prefix (e.g. "919876..." -> 91)
+  if (signals.extension) {
+    const digits = String(signals.extension).replace(/\D/g, '');
+    if (digits.length >= 1) {
+      const dialNums: number[] = [];
+      for (let len = Math.min(4, digits.length); len >= 1; len--) {
+        const n = Number(digits.slice(0, len));
+        if (Number.isFinite(n) && n > 0 && !dialNums.includes(n)) {
+          dialNums.push(n);
+        }
+      }
+      if (dialNums.length > 0) {
+        const matches = await Country.find({
+          $or: [
+            { phoneCode: { $in: dialNums } },
+            { countryCode: { $in: dialNums } },
+          ],
+          isActive: { $ne: false },
+        }).lean();
+        if (matches.length > 0) {
+          for (const dial of dialNums) {
+            const matched = matches.find(
+              (c: any) => Number(c.phoneCode) === dial || Number(c.countryCode) === dial
+            );
+            if (matched) {
+              return { countryId: matched._id as mongoose.Types.ObjectId, country: (matched as any).code };
+            }
+          }
+        }
+      }
+    }
+  }
+
   return null;
 }
 

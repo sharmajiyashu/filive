@@ -53,6 +53,39 @@ export class ProfileService {
       throw new Error('USER_NOT_FOUND');
     }
 
+    // Auto-heal missing country/nationality for users who registered via mobile number
+    const hasProfileCountry = Boolean(
+      profile.countryId ||
+      (profile.country && String(profile.country).trim() !== '') ||
+      (profile.nationality && String(profile.nationality).trim() !== '')
+    );
+    if (!hasProfileCountry && profile.mobile) {
+      const mobileDigits = String(profile.mobile).replace(/\D/g, '');
+      if (mobileDigits.length >= 7) {
+        const resolved = await resolveCountryFromSignals({ extension: mobileDigits });
+        if (resolved?.countryId) {
+          await User.updateOne(
+            { _id: profile._id },
+            {
+              $set: {
+                countryId: resolved.countryId,
+                country: resolved.country,
+                countryCode: resolved.country,
+                nationality: resolved.country,
+              },
+            }
+          );
+          const countryDoc = await Country.findById(resolved.countryId);
+          if (countryDoc) {
+            (profile as any).countryId = countryDoc;
+          }
+          (profile as any).country = resolved.country;
+          (profile as any).countryCode = resolved.country;
+          (profile as any).nationality = resolved.country;
+        }
+      }
+    }
+
     const formattedProfile = await formatUserActiveStoreItems(profile, true);
 
     const followersCount = await Follow.countDocuments({ followingId: userId, status: { $ne: 'rejected' } });
@@ -487,10 +520,12 @@ export class ProfileService {
       delete data.countryCode;
       delete data.country;
       delete data.nationality;
-    } else if (data.countryId || data.countryCode || data.country || data.nationality) {
+    } else if (data.countryId || data.countryCode || data.country || data.nationality || existingUser.mobile) {
+      const mobileDigits = existingUser.mobile ? String(existingUser.mobile).replace(/\D/g, '') : '';
       const resolved = await resolveCountryFromSignals({
         countryId: data.countryId,
         countryCode: data.countryCode || data.country,
+        extension: mobileDigits || undefined,
       });
       if (resolved?.countryId) {
         data.countryId = resolved.countryId;
@@ -618,6 +653,7 @@ export class ProfileService {
     }
 
     const profileData = await attachUserCountryAndAge(await applyProfileDefaultsWithAlbum(formattedUpdatedUser || updatedUser));
+    delete profileData.password;
     const { referralCode } = await ensureUserReferralCode(updatedUser);
     const deepLink = await getReferralDeepLink(referralCode);
 
@@ -669,6 +705,7 @@ export class ProfileService {
         charmLevelInfo,
         isVerified: updatedUser.videoVerificationStatus === 'approved',
         videoVerificationStatus: updatedUser.videoVerificationStatus || 'none',
+        hasPassword: Boolean(updatedUser.password && updatedUser.password.length > 0),
         agency,
         isAgencyOwner,
         hasPendingAgency: isAgencyPending,

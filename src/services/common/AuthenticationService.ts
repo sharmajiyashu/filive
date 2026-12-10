@@ -14,6 +14,7 @@ import { addMinutes } from "date-fns";
 import AppLogger from '../../api/loaders/logger';
 import { ensureUserReferralCode, getReferralDeepLink } from '../../utils/referral';
 import { resolveCountryFromSignals, isoFromDialCode } from '../../utils/phoneCountry';
+import { formatCountryObject } from '../../utils/userLookup';
 import OtpDeliveryService, { OtpChannel } from './OtpDeliveryService';
 import { normalizeCoinSellerFlags } from '../../utils/activeStorePopulate';
 import admin from 'firebase-admin';
@@ -352,6 +353,73 @@ export class AuthenticationService {
         };
     }
 
+    private async applyMissingCountry(
+        user: IUser,
+        signals?: {
+            countryId?: string;
+            countryCode?: string;
+            extension?: string;
+            phoneNumber?: string;
+            ipCountry?: string;
+        }
+    ): Promise<boolean> {
+        const hasId = Boolean(user.countryId);
+        const hasCountry = Boolean(user.country && String(user.country).trim() !== '');
+        const hasCode = Boolean(user.countryCode && String(user.countryCode).trim() !== '');
+        const hasNat = Boolean(user.nationality && String(user.nationality).trim() !== '');
+        if (hasId && hasCountry && hasCode && hasNat) return false;
+
+        const phoneDigits = signals?.phoneNumber ? signals.phoneNumber.replace(/\D/g, '') : '';
+        const existingCode = (typeof user.country === 'string' && user.country.trim())
+            || user.countryCode
+            || user.nationality
+            || undefined;
+
+        const resolved = await resolveCountryFromSignals({
+            countryId: signals?.countryId || (user.countryId ? String((user.countryId as any)?._id || user.countryId) : undefined),
+            countryCode: signals?.countryCode || existingCode,
+            extension: signals?.extension || phoneDigits || undefined,
+            ipCountry: signals?.ipCountry,
+        });
+
+        const fallbackCode = resolved?.country
+            || (signals?.countryCode ? signals.countryCode.trim().toUpperCase() : undefined)
+            || isoFromDialCode(signals?.extension || phoneDigits)
+            || existingCode;
+
+        let changed = false;
+        if (!hasId && resolved?.countryId) {
+            user.countryId = resolved.countryId;
+            changed = true;
+        }
+        if (!hasCountry && fallbackCode) {
+            user.country = fallbackCode;
+            changed = true;
+        }
+        if (!hasCode && fallbackCode) {
+            user.countryCode = fallbackCode;
+            changed = true;
+        }
+        if (!hasNat && fallbackCode) {
+            user.nationality = fallbackCode;
+            changed = true;
+        }
+        return changed;
+    }
+
+    private formatAuthCountryFields(userObj: any): void {
+        if (!userObj || typeof userObj !== 'object') return;
+        const formatted = userObj.countryId && typeof userObj.countryId === 'object' && userObj.countryId._id
+            ? formatCountryObject(userObj.countryId)
+            : null;
+        if (formatted) {
+            userObj.country = formatted;
+            userObj.countryId = formatted;
+            userObj.countryCode = userObj.countryCode || formatted.code || null;
+            userObj.country_flag = formatted.flag || null;
+        }
+    }
+
     private buildMobileCandidates(raw: string): string[] {
         const cleaned = (raw || '').toString().replace(/[\s\-\+]/g, '');
         if (!cleaned) return [];
@@ -380,7 +448,12 @@ export class AuthenticationService {
         if (mobileDigits.length < 7 || mobileDigits.length > 15) {
             throw new Error('Mobile number must be 7 to 15 digits');
         }
-        const candidates = this.buildMobileCandidates(`${extDigits}${mobileDigits}`);
+        const candidates = Array.from(new Set([
+            ...this.buildMobileCandidates(`${extDigits}${mobileDigits}`),
+            mobileDigits,
+            `+${extDigits}${mobileDigits}`,
+            `${extDigits}${mobileDigits}`,
+        ].filter(Boolean)));
         const user = await User.findOne({
             userRole: 'user',
             isPermanentlyDeleted: { $ne: true },
@@ -401,7 +474,8 @@ export class AuthenticationService {
         password: string,
         appType: 'filive' | 'fivo' = 'filive',
         deviceId?: string,
-        deviceModel?: string
+        deviceModel?: string,
+        countrySignals?: { countryId?: string; countryCode?: string; extension?: string; ipCountry?: string }
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         const cleanIdent = (identifier || '').trim();
         const mobileCandidates = this.buildMobileCandidates(cleanIdent);
@@ -439,8 +513,10 @@ export class AuthenticationService {
         }
         user.loginIn = appType;
         user.appType = appType;
+        await this.applyMissingCountry(user, { ...countrySignals, phoneNumber: user.mobile });
         user.lastLoginAt = new Date();
         await user.save();
+        await user.populate('countryId');
 
         const token = this.generateToken(user._id.toString(), user.userRole);
 
@@ -450,6 +526,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(referralCode);
 
         const userObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(userObj);
         const hasPassword = Boolean(user.password && user.password.length > 0);
         delete userObj.password;
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
@@ -587,6 +664,7 @@ export class AuthenticationService {
                 countryId: resolvedCountry?.countryId,
                 country: resolvedCountry?.country || fallbackCode,
                 countryCode: fallbackCode,
+                nationality: resolvedCountry?.country || fallbackCode,
                 referredBy: referrerObjId,
                 registerIn: appType,
                 loginIn: appType,
@@ -613,6 +691,9 @@ export class AuthenticationService {
             }
             if (!user.countryCode && fallbackCode) {
                 user.countryCode = fallbackCode;
+            }
+            if (!user.nationality && (resolvedCountry?.country || fallbackCode)) {
+                user.nationality = resolvedCountry?.country || fallbackCode;
             }
             if (!user.authProvider) {
                 user.authProvider = 'phone';
@@ -648,7 +729,8 @@ export class AuthenticationService {
         otp: string,
         deviceId?: string,
         deviceModel?: string,
-        appType: 'filive' | 'fivo' = 'filive'
+        appType: 'filive' | 'fivo' = 'filive',
+        countrySignals?: { countryId?: string; countryCode?: string; extension?: string; ipCountry?: string }
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         if (deviceId) {
             await this.assertDeviceNotBanned(deviceId);
@@ -692,12 +774,14 @@ export class AuthenticationService {
         if (deviceModel) {
             user.deviceModel = deviceModel;
         }
+        await this.applyMissingCountry(user, { ...countrySignals, phoneNumber: user.mobile || mobile });
         if (!user.registerIn) {
             user.registerIn = appType;
         }
         user.loginIn = appType;
         user.appType = appType;
         await user.save();
+        await user.populate('countryId');
 
         if (isNewUserVerification && referrerId) {
             try {
@@ -732,6 +816,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(referralCode);
 
         const userObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(userObj);
         if (typeof userObj.beans === 'number') {
             userObj.beans = Math.round(userObj.beans);
         }
@@ -766,7 +851,8 @@ export class AuthenticationService {
         deviceId?: string,
         deviceModel?: string,
         referralCode?: string,
-        appType: 'filive' | 'fivo' = 'filive'
+        appType: 'filive' | 'fivo' = 'filive',
+        countrySignals?: { countryId?: string; countryCode?: string; extension?: string; ipCountry?: string }
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         const cleanMobile = phoneNumber.replace(/[\s\-\+]/g, '');
         const candidateNumbers = this.buildMobileCandidates(phoneNumber);
@@ -805,6 +891,7 @@ export class AuthenticationService {
                 }
             }
 
+            await this.applyMissingCountry(user, { ...countrySignals, phoneNumber: user.mobile || phoneNumber });
             await user.save();
         }
 
@@ -819,7 +906,9 @@ export class AuthenticationService {
         if (!user.registerIn) user.registerIn = appType;
         user.loginIn = appType;
         user.appType = appType;
+        await this.applyMissingCountry(user, { ...countrySignals, phoneNumber: user.mobile || phoneNumber });
         await user.save();
+        await user.populate('countryId');
 
         if (isNewUser && referrerId) {
             try {
@@ -838,6 +927,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(userRefCode);
 
         const userObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(userObj);
         const hasPassword = Boolean(user.password && user.password.length > 0);
         delete userObj.password;
         if (typeof userObj.beans === 'number') userObj.beans = Math.round(userObj.beans);
@@ -870,6 +960,9 @@ export class AuthenticationService {
         accessToken: string;
         extension?: string;
         mobile?: string;
+        countryId?: string;
+        countryCode?: string;
+        ipCountry?: string;
         deviceId?: string;
         deviceModel?: string;
         referralCode?: string;
@@ -947,7 +1040,13 @@ export class AuthenticationService {
             payload.deviceId,
             payload.deviceModel,
             payload.referralCode,
-            payload.appType || 'filive'
+            payload.appType || 'filive',
+            {
+                countryId: payload.countryId,
+                countryCode: payload.countryCode,
+                extension: payload.extension,
+                ipCountry: payload.ipCountry,
+            }
         );
     }
 
@@ -959,7 +1058,8 @@ export class AuthenticationService {
         deviceId?: string,
         deviceModel?: string,
         referralCode?: string,
-        appType: 'filive' | 'fivo' = 'filive'
+        appType: 'filive' | 'fivo' = 'filive',
+        countrySignals?: { countryId?: string; countryCode?: string; extension?: string; ipCountry?: string }
     ): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
         if (!idToken || !idToken.trim()) {
             throw new Error('Firebase ID Token is required');
@@ -987,7 +1087,8 @@ export class AuthenticationService {
             deviceId,
             deviceModel,
             referralCode,
-            appType
+            appType,
+            countrySignals
         );
     }
 
@@ -1353,6 +1454,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(referralCode);
 
         const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(rawUserObj);
         const hasPassword = Boolean(rawUserObj.password);
         delete rawUserObj.password;
 
@@ -1479,8 +1581,15 @@ export class AuthenticationService {
                 hasChanges = true;
             }
 
+            await this.applyMissingCountry(user, {
+                countryId: payload.countryId,
+                countryCode: payload.countryCode,
+                extension: payload.extension,
+                ipCountry: payload.ipCountry,
+            });
             user.lastLoginAt = new Date();
             await user.save();
+            await user.populate('countryId');
         } else {
             // New user registration via Facebook
             isNewUser = true;
@@ -1527,6 +1636,8 @@ export class AuthenticationService {
                 isVerified: false,
                 countryId: resolvedCountry?.countryId,
                 country: resolvedCountry?.country,
+                countryCode: resolvedCountry?.country,
+                nationality: resolvedCountry?.country,
                 lastLoginAt: new Date(),
                 registerIn: appType,
                 loginIn: appType,
@@ -1538,6 +1649,7 @@ export class AuthenticationService {
                 }
             });
 
+            await user.populate('countryId');
             await ensureUserReferralCode(user);
 
             // Process referral reward
@@ -1559,6 +1671,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(referralCode);
 
         const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(rawUserObj);
         const hasPassword = Boolean(rawUserObj.password);
         delete rawUserObj.password;
 
@@ -1741,6 +1854,7 @@ export class AuthenticationService {
         const deepLink = await getReferralDeepLink(referralCode);
 
         const rawUserObj: any = normalizeCoinSellerFlags(user.toObject());
+        this.formatAuthCountryFields(rawUserObj);
         const hasPassword = Boolean(rawUserObj.password);
         delete rawUserObj.password;
 

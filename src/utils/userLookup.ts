@@ -3,6 +3,7 @@ import { Container } from 'typedi';
 import Country from '../models/Country';
 import User from '../models/User';
 import { LevelService } from '../services/app/LevelService';
+import { resolveCountryFromSignals } from './phoneCountry';
 
 export function toPlainObject(doc: any) {
   if (!doc) return null;
@@ -116,6 +117,15 @@ export async function resolveCountryObject(user: InstanceType<typeof User> | Rec
       currencySymbol: null,
       currencyCode: null,
     };
+  }
+
+  const mobileSignal = typeof rawUser.mobile === 'string' ? rawUser.mobile.replace(/\D/g, '') : '';
+  if (mobileSignal.length >= 7) {
+    const resolved = await resolveCountryFromSignals({ extension: mobileSignal });
+    if (resolved?.countryId) {
+      const country = await Country.findById(resolved.countryId);
+      if (country) return formatCountryObject(country);
+    }
   }
 
   return null;
