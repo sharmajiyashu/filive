@@ -331,6 +331,61 @@ export default (router: Router) => {
   });
 
   /**
+   * POST /v1/api/web/nekpay/create-order
+   * Create NEKpay order for specified user from website
+   */
+  router.post('/nekpay/create-order', async (req: Request, res: Response) => {
+    try {
+      const userId = req.body.userId || req.body.user_id;
+      const packageId = req.body.packageId || req.body.package_id || req.body.id;
+      const payType = req.body.payType || req.body.pay_type;
+      const pageUrl = req.body.pageUrl || req.body.page_url;
+      if (!userId || !packageId) {
+        return ResponseWrapper.error(res, new Error('userId and packageId are required'), 400);
+      }
+
+      const user = await findUserByFlexibleInput(String(userId));
+      if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
+
+      const resolvedUserId = user._id.toString();
+      const result = await coinService.createNekPayOrder(
+        resolvedUserId,
+        packageId,
+        'website',
+        'web',
+        { payType, pageUrl }
+      );
+      return ResponseWrapper.success(res, result, 'NEKpay order created successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
+   * POST /v1/api/web/nekpay/verify-payment
+   * Verify NEKpay order status and credit coins for website recharge
+   */
+  router.post('/nekpay/verify-payment', async (req: Request, res: Response) => {
+    try {
+      const userId = req.body.userId || req.body.user_id;
+      const orderId = req.body.orderId || req.body.mchOrderNo || req.body.mch_order_no || req.body.order_id;
+      const packageId = req.body.packageId || req.body.package_id;
+      if (!userId || !orderId) {
+        return ResponseWrapper.error(res, new Error('userId and orderId are required'), 400);
+      }
+
+      const user = await findUserByFlexibleInput(String(userId));
+      if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
+
+      const resolvedUserId = user._id.toString();
+      const result = await coinService.verifyNekPayPayment(resolvedUserId, orderId, packageId, 'website');
+      return ResponseWrapper.success(res, result, result.message || 'Payment verified successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
    * POST /v1/api/web/team-application
    * Apply to join the team / business inquiry from website
    */

@@ -125,6 +125,21 @@ export async function seedSettings() {
       { key: 'payment_gateway_pandapay_trade_type', value: 'upi', description: 'PandaPay Trade Type' },
       { key: 'payment_gateway_pandapay_notify_url', value: 'https://filiva-node.creatamax.in/v1/api/app/coins/pandapay/callback', description: 'PandaPay Webhook Notification Callback URL' },
 
+      // NEKpay Gateway Seed
+      { key: 'payment_gateway_nekpay_enabled', value: true, description: 'NEKpay gateway toggle status' },
+      { key: 'payment_gateway_nekpay_mode', value: process.env.NEKPAY_MODE || 'test', description: 'NEKpay environment mode (test or production)' },
+      { key: 'payment_gateway_nekpay_gateway_url', value: process.env.NEKPAY_GATEWAY_URL || 'https://api.nekpayment.com', description: 'NEKpay gateway base URL' },
+      { key: 'payment_gateway_nekpay_merchant_id', value: process.env.NEKPAY_MCH_ID || '999100111', description: 'NEKpay Merchant ID' },
+      { key: 'payment_gateway_nekpay_secret_key', value: process.env.NEKPAY_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07', description: 'NEKpay Pay-in Secret Key' },
+      { key: 'payment_gateway_nekpay_pay_type', value: process.env.NEKPAY_PAY_TYPE || '151', description: 'NEKpay Channel Code (pay_type)' },
+      { key: 'payment_gateway_nekpay_test_merchant_id', value: process.env.NEKPAY_TEST_MCH_ID || '999100111', description: 'NEKpay Test Merchant ID' },
+      { key: 'payment_gateway_nekpay_test_secret_key', value: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07', description: 'NEKpay Test Pay-in Secret Key' },
+      { key: 'payment_gateway_nekpay_test_pay_type', value: process.env.NEKPAY_TEST_PAY_TYPE || '151', description: 'NEKpay Test Channel Code (pay_type)' },
+      { key: 'payment_gateway_nekpay_notify_url', value: process.env.NEKPAY_NOTIFY_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/callback', description: 'NEKpay Webhook Notification Callback URL' },
+      { key: 'payment_gateway_nekpay_page_url', value: process.env.NEKPAY_PAGE_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/return', description: 'NEKpay Frontend Return Redirect URL' },
+      { key: 'payment_gateway_nekpay_callback_ip', value: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232', description: 'NEKpay Expected Callback Server IP' },
+      { key: 'payment_gateway_nekpay_verify_callback_ip', value: false, description: 'Strictly enforce NEKpay callback source IP verification' },
+
       // Razorpay Gateway Seed
       { key: 'payment_gateway_razorpay_enabled', value: true, description: 'Razorpay gateway toggle status' },
       { key: 'payment_gateway_razorpay_merchant_id', value: 'RKaMsbocngrNr4', description: 'Razorpay Merchant ID' },

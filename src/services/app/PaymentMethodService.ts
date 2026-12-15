@@ -11,6 +11,7 @@ const GATEWAY_SETTING_KEYS: Record<PaymentGatewayKey, string> = {
   razorpay: 'payment_gateway_razorpay_enabled',
   cashfree: 'payment_gateway_cashfree_enabled',
   pandapay: 'payment_gateway_pandapay_enabled',
+  nekpay: 'payment_gateway_nekpay_enabled',
   googleplay: 'payment_gateway_googleplay_enabled',
   applepay: 'payment_gateway_applepay_enabled',
 };
@@ -62,6 +63,15 @@ export class PaymentMethodService {
         isActive: false,
         showInApp: false,
         showInWeb: false,
+      },
+      {
+        gateway: 'nekpay' as const,
+        displayName: 'NEKpay (UPI, NetBanking)',
+        countries: ['ALL', 'IN', '*'],
+        targetAudience: 'all' as const,
+        isActive: true,
+        showInApp: true,
+        showInWeb: true,
       },
       {
         gateway: 'googleplay' as const,
@@ -207,7 +217,7 @@ export class PaymentMethodService {
     const countries = (method.countries || []).map((c) => c.toUpperCase());
     const isAll = countries.length === 0 || countries.includes('ALL') || countries.includes('*');
     if (!isAll && !countries.includes(countryCode)) {
-      if (method.gateway !== 'razorpay' && method.gateway !== 'cashfree') {
+      if (method.gateway !== 'razorpay' && method.gateway !== 'cashfree' && method.gateway !== 'nekpay') {
         if (platform !== 'web') {
           throw new Error(
             `${method.displayName} is not available in country ${countryCode}`

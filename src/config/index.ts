@@ -72,6 +72,19 @@ export default {
         mode: process.env.CASHFREE_MODE || 'production',
         apiVersion: process.env.CASHFREE_API_VERSION || '2023-08-01',
     },
+    nekpay: {
+        gatewayUrl: process.env.NEKPAY_GATEWAY_URL || 'https://api.nekpayment.com',
+        mode: process.env.NEKPAY_MODE || 'test',
+        mchId: process.env.NEKPAY_MCH_ID || '',
+        secretKey: process.env.NEKPAY_SECRET_KEY || '',
+        payType: process.env.NEKPAY_PAY_TYPE || '',
+        testMchId: process.env.NEKPAY_TEST_MCH_ID || '999100111',
+        testSecretKey: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07',
+        testPayType: process.env.NEKPAY_TEST_PAY_TYPE || '151',
+        notifyUrl: process.env.NEKPAY_NOTIFY_URL || '',
+        pageUrl: process.env.NEKPAY_PAGE_URL || '',
+        callbackIp: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232',
+    },
     firebase: {
         /** Absolute or relative path to Firebase service account JSON file */
         serviceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || '',

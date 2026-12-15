@@ -239,13 +239,16 @@ export default (router: Router) => {
   userRouter.put('/:id/adjust-coins', async (req: any, res: Response) => {
     try {
       const userId = req.params.id;
-      const { amount, description, wallet } = req.body;
+      const { amount, description, wallet, isBonus, type } = req.body;
       const targetWallet = wallet || req.query.wallet;
       let user;
       if (targetWallet === 'coinSellerCoins' || targetWallet === 'coinseller' || targetWallet === 'trader') {
         user = await userService.adjustCoinsellerCoins(userId, Number(amount), description);
       } else {
-        user = await userService.adjustUserCoins(userId, Number(amount), description);
+        user = await userService.adjustUserCoins(userId, Number(amount), description, {
+          isBonus: Boolean(isBonus),
+          type,
+        });
       }
       return ResponseWrapper.success(res, user, 'User coins adjusted successfully');
     } catch (error: any) {
@@ -305,11 +308,15 @@ export default (router: Router) => {
         }
       }
 
-      const users = await User.find(query)
+      const rawUsers = await User.find(query)
         .populate('profileImage')
+        .populate('countryId')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit);
+        .limit(limit)
+        .lean();
+
+      const users = await Promise.all(rawUsers.map((u: any) => attachUserCountryAndAge(u)));
 
       const total = await User.countDocuments(query);
 
@@ -460,7 +467,7 @@ export default (router: Router) => {
         .sort({ createdAt: -1 });
 
       const levelService = Container.get(LevelService);
-      const richCoins = user.wealthCoins !== undefined ? user.wealthCoins : (user.coins || 0);
+      const richCoins = await levelService.resolveUserWealthCoins(user._id.toString(), user.wealthCoins);
       const charmCoins = user.charmCoins || 0;
       const richLevelInfo = await levelService.getLevelInfoForCoins(richCoins, 'rich');
       const charmLevelInfo = await levelService.getLevelInfoForCoins(charmCoins, 'charm');
@@ -592,7 +599,10 @@ export default (router: Router) => {
       if (type === 'coinSellerCoins' || type === 'coinseller' || req.body.wallet === 'coinSellerCoins' || req.body.wallet === 'seller') {
         user = await userService.adjustCoinsellerCoins(userId, amount, description);
       } else if (type === 'coins') {
-        user = await userService.adjustUserCoins(userId, amount, description);
+        user = await userService.adjustUserCoins(userId, amount, description, {
+          isBonus: Boolean(req.body.isBonus),
+          type: req.body.historyType,
+        });
       } else {
         user = await userService.adjustUserBeans(userId, amount, description);
       }
@@ -1037,13 +1047,17 @@ export default (router: Router) => {
         };
       }
 
-      const users = await User.find(query)
+      const rawUsers = await User.find(query)
         .populate('profileImage')
+        .populate('countryId')
         .populate('videoVerificationVideo')
         .populate('verificationDocumentPhoto')
         .sort({ updatedAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit);
+        .limit(limit)
+        .lean();
+
+      const users = await Promise.all(rawUsers.map((u: any) => attachUserCountryAndAge(u)));
 
       const total = await User.countDocuments(query);
 

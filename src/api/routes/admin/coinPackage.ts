@@ -132,7 +132,7 @@ export default (router: Router) => {
       const page = parseInt(req.query.page?.toString() || '1');
       const limit = parseInt(req.query.limit?.toString() || '10');
       const search = req.query.search?.toString();
-      const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay', 'cashfree'
+      const gateway = req.query.gateway?.toString(); // 'all', 'razorpay', 'pandapay', 'cashfree', 'nekpay'
       const status = req.query.status?.toString();
 
       const query: any = {
@@ -166,6 +166,12 @@ export default (router: Router) => {
             { paymentGateway: /cashfree/i },
             { description: /cashfree/i },
             { transactionId: /^CF_/i },
+          ];
+        } else if (gwLower === 'nekpay') {
+          query.$or = [
+            { paymentGateway: /nekpay/i },
+            { description: /nekpay/i },
+            { transactionId: /^NEK_/i },
           ];
         } else {
           const escapedGw = gateway.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -243,6 +249,10 @@ export default (router: Router) => {
             gatewayName = 'Razorpay';
           } else if (desc.includes('pandapay') || txId.startsWith('PANDA_')) {
             gatewayName = 'PandaPay';
+          } else if (desc.includes('cashfree') || txId.startsWith('CF_')) {
+            gatewayName = 'Cashfree';
+          } else if (desc.includes('nekpay') || txId.startsWith('NEK_')) {
+            gatewayName = 'NEKpay';
           } else if (txId) {
             gatewayName = 'Online Gateway';
           } else {

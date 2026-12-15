@@ -127,12 +127,13 @@ export default (router: Router) => {
    */
   coinsRouter.post('/adjust', async (req: any, res: Response) => {
     try {
-      const { identifier, amount, action, description } = req.body;
+      const { identifier, amount, action, description, isBonus } = req.body;
       const result = await coinsService.adjustCoins({
         identifier,
         amount,
         action,
         description,
+        isBonus: Boolean(isBonus),
       });
       return ResponseWrapper.success(res, result, result.message);
     } catch (error: any) {
@@ -152,6 +153,24 @@ export default (router: Router) => {
       const { orderId } = req.params;
       const appCoinService = Container.get(CoinService);
       const result = await appCoinService.syncRazorpayOrder(orderId);
+      return ResponseWrapper.success(res, result, result.message);
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
+   * @swagger
+   * /admin/coins/nekpay/sync/{orderId}:
+   *   post:
+   *     summary: Check live NEKpay status for an order and settle/sync coins
+   *     tags: [Admin - Coins Management]
+   */
+  coinsRouter.post('/nekpay/sync/:orderId', async (req: any, res: Response) => {
+    try {
+      const { orderId } = req.params;
+      const appCoinService = Container.get(CoinService);
+      const result = await appCoinService.syncNekPayOrder(orderId);
       return ResponseWrapper.success(res, result, result.message);
     } catch (error: any) {
       return ResponseWrapper.error(res, error);

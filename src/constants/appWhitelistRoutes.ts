@@ -24,6 +24,8 @@ export const appWhitelistRoutes = [
     '/banners',
     '/social-links',
     '/coins/packages',
+    '/coins/nekpay/callback',
+    '/coins/nekpay/return',
     '/help-feedback',
     '/hashtags',
     '/users/fcm-token',

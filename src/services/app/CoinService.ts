@@ -15,8 +15,10 @@ import mongoose from 'mongoose';
 import { AppSettingService } from '../common/AppSettingService';
 import { PaymentMethodService } from './PaymentMethodService';
 import { PaymentGatewayKey } from '../../models/PaymentMethod';
+import GatewayOrder from '../../models/GatewayOrder';
 import { ExchangeRateService } from '../common/ExchangeRateService';
 import AppLogger from '../../api/loaders/logger';
+import { toIst } from '../../utils/istTime';
 
 type RechargeAudience = 'user' | 'seller' | 'website';
 
@@ -1627,13 +1629,19 @@ export class CoinService {
 
     return await runInTransaction(async (session) => {
       const sessionOpt = session ? { session } : {};
-      await User.findByIdAndUpdate(referrerUserId, { $inc: { coins: rewardAmount } }, sessionOpt);
+      await User.findByIdAndUpdate(
+        referrerUserId,
+        { $inc: { coins: rewardAmount, wealthCoins: rewardAmount } },
+        sessionOpt
+      );
       const record = await CoinHistory.create([
         {
           userId: referrerUserId,
           relatedUserId: referredUserId,
           amount: rewardAmount,
           type: 'referral_reward',
+          wallet: 'coins',
+          status: 'completed',
           description: `Invite reward for referring user ${referredUserId}`,
         }
       ], sessionOpt);
@@ -2180,5 +2188,787 @@ export class CoinService {
       orderData?.order_tags?.packageId,
       orderData?.order_tags?.audience
     );
+  }
+
+  /**
+   * Generate NEKpay MD5 signature:
+   * 1. Exclude sign, sign_type, signType, and empty/null/undefined values.
+   * 2. Sort remaining keys by ascending ASCII order.
+   * 3. Join as k=v&k=v, append &key=<secretKey>, and hash with lowercase MD5.
+   */
+  public generateNekPayMd5Sign(data: Record<string, any>, key: string): string {
+    const entries = Object.entries(data).filter(
+      ([k, v]) =>
+        k !== 'sign' &&
+        k !== 'sign_type' &&
+        k !== 'signType' &&
+        v !== undefined &&
+        v !== null &&
+        String(v) !== ''
+    );
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const base = entries.map(([k, v]) => `${k}=${v}`).join('&');
+    const signSource = key ? `${base}&key=${key}` : base;
+    return crypto.createHash('md5').update(signSource, 'utf8').digest('hex').toLowerCase();
+  }
+
+  private verifyNekPayMd5Sign(
+    data: Record<string, any>,
+    key: string,
+    receivedSign?: string
+  ): boolean {
+    if (!receivedSign || typeof receivedSign !== 'string') return false;
+    const expected = this.generateNekPayMd5Sign(data, key);
+    const actual = receivedSign.trim().toLowerCase();
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(actual, 'utf8'));
+  }
+
+  private formatNekPayOrderDate(date: Date = new Date()): string {
+    const zoned = toIst(date);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${zoned.getFullYear()}-${pad(zoned.getMonth() + 1)}-${pad(zoned.getDate())} ${pad(zoned.getHours())}:${pad(zoned.getMinutes())}:${pad(zoned.getSeconds())}`;
+  }
+
+  private async getNekPayConfig() {
+    const dbGatewayUrl = await this.appSettingService.getSettingValue('payment_gateway_nekpay_gateway_url');
+    const dbMode = await this.appSettingService.getSettingValue('payment_gateway_nekpay_mode');
+    const dbMchId = await this.appSettingService.getSettingValue('payment_gateway_nekpay_merchant_id');
+    const dbSecretKey = await this.appSettingService.getSettingValue('payment_gateway_nekpay_secret_key');
+    const dbPayType = await this.appSettingService.getSettingValue('payment_gateway_nekpay_pay_type');
+    const dbTestMchId = await this.appSettingService.getSettingValue('payment_gateway_nekpay_test_merchant_id');
+    const dbTestSecretKey = await this.appSettingService.getSettingValue('payment_gateway_nekpay_test_secret_key');
+    const dbTestPayType = await this.appSettingService.getSettingValue('payment_gateway_nekpay_test_pay_type');
+    const dbNotifyUrl = await this.appSettingService.getSettingValue('payment_gateway_nekpay_notify_url');
+    const dbPageUrl = await this.appSettingService.getSettingValue('payment_gateway_nekpay_page_url');
+    const dbCallbackIp = await this.appSettingService.getSettingValue('payment_gateway_nekpay_callback_ip');
+    const dbVerifyCallbackIp = await this.appSettingService.getSettingValue('payment_gateway_nekpay_verify_callback_ip');
+
+    const gatewayUrl = String(
+      dbGatewayUrl || config.nekpay.gatewayUrl || 'https://api.nekpayment.com'
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const mode = String(dbMode || config.nekpay.mode || 'test').trim().toLowerCase();
+    const isTestMode = mode === 'test' || mode === 'sandbox';
+
+    const testMchId = String(dbTestMchId || config.nekpay.testMchId || '999100111').trim();
+    const testSecretKey = String(
+      dbTestSecretKey || config.nekpay.testSecretKey || '741dc77231d8466aaa352c5ddb52bd07'
+    ).trim();
+    const testPayType = String(dbTestPayType || config.nekpay.testPayType || '151').trim();
+
+    const prodMchId = String(dbMchId || config.nekpay.mchId || '').trim();
+    const prodSecretKey = String(dbSecretKey || config.nekpay.secretKey || '').trim();
+    const prodPayType = String(dbPayType || config.nekpay.payType || '').trim();
+
+    const mchId = isTestMode ? testMchId : prodMchId || testMchId;
+    const secretKey = isTestMode ? testSecretKey : prodSecretKey || testSecretKey;
+    const payType = isTestMode ? testPayType : prodPayType || testPayType;
+
+    const appBaseUrl = (process.env.APP_URL || 'https://filiva-node.creatamax.in').replace(/\/+$/, '');
+    const notifyUrl = String(
+      dbNotifyUrl || config.nekpay.notifyUrl || `${appBaseUrl}/v1/api/app/coins/nekpay/callback`
+    ).trim();
+    const pageUrl = String(
+      dbPageUrl || config.nekpay.pageUrl || `${appBaseUrl}/v1/api/app/coins/nekpay/return`
+    ).trim();
+    const callbackIp = String(dbCallbackIp || config.nekpay.callbackIp || '18.138.7.232').trim();
+    const verifyCallbackIp =
+      dbVerifyCallbackIp === true ||
+      dbVerifyCallbackIp === 'true' ||
+      dbVerifyCallbackIp === '1' ||
+      dbVerifyCallbackIp === 1;
+
+    return {
+      gatewayUrl,
+      mode: isTestMode ? 'test' : 'production',
+      isTestMode,
+      mchId,
+      secretKey,
+      payType,
+      testMchId,
+      testSecretKey,
+      prodMchId,
+      prodSecretKey,
+      notifyUrl,
+      pageUrl,
+      callbackIp,
+      verifyCallbackIp,
+    };
+  }
+
+  private appendQueryParam(url: string, key: string, value: string): string {
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+  }
+
+  async createNekPayOrder(
+    userId: string,
+    packageId: string,
+    audienceRaw?: string,
+    platform: 'app' | 'web' = 'app',
+    overrides?: { payType?: string; pageUrl?: string }
+  ) {
+    const { audience, pkg } = await this.prepareRechargeContext(
+      userId,
+      packageId,
+      'nekpay',
+      audienceRaw,
+      platform
+    );
+
+    const cfg = await this.getNekPayConfig();
+    const resolvedPayType = String(overrides?.payType || cfg.payType || '').trim();
+    if (!cfg.mchId || !cfg.secretKey || !resolvedPayType) {
+      throw new Error('NEKpay merchant credentials or pay_type are not configured on server');
+    }
+
+    const user = await User.findById(userId);
+    if (!user) throw new Error('User not found');
+
+    const exchangeService = ExchangeRateService.getInstance();
+    const usdPrice = Number(pkg.price);
+
+    const userMobile = ((user as any)?.mobile || (user as any)?.phoneNumber || '').toString();
+    const countryIdentifier =
+      user.countryId?.toString() ||
+      (user.countryCode || '').toString() ||
+      (user.country || '').toString() ||
+      userMobile;
+    const userCountry = await exchangeService.resolveCountry(countryIdentifier);
+    const localConverted = exchangeService.convertPrice(
+      usdPrice,
+      userCountry.currencyCode,
+      userCountry.currencySymbol,
+      userCountry.exchangeRate
+    );
+
+    const inrRate = exchangeService.getRate('INR');
+    const inrAmount = exchangeService.roundLocalPrice(usdPrice * inrRate, 'INR');
+    if (!Number.isFinite(inrAmount) || inrAmount <= 0) {
+      throw new Error('Coin package price must be greater than zero');
+    }
+
+    const tradeAmount = Number.isInteger(inrAmount) ? String(inrAmount) : inrAmount.toFixed(2);
+    const mchOrderNo = `NEK_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const orderDate = this.formatNekPayOrderDate(new Date());
+    const goodsName = (`FiLive ${pkg.coins} Coins`.replace(/[^\w\s-]/g, '').trim() || 'FiLive Coins').slice(0, 50);
+    const mchReturnMsg = `${userId}_${packageId}_${audience}`.slice(0, 200);
+
+    let resolvedPageUrl = String(overrides?.pageUrl || cfg.pageUrl || '').trim();
+    if (resolvedPageUrl && /^https?:\/\//i.test(resolvedPageUrl)) {
+      const withOrderId = this.appendQueryParam(resolvedPageUrl, 'orderId', mchOrderNo);
+      resolvedPageUrl = withOrderId.length <= 200 ? withOrderId : resolvedPageUrl.slice(0, 200);
+    } else {
+      resolvedPageUrl = '';
+    }
+
+    const params: Record<string, any> = {
+      version: '1.0',
+      mch_id: cfg.mchId,
+      notify_url: cfg.notifyUrl,
+      mch_order_no: mchOrderNo,
+      pay_type: resolvedPayType,
+      trade_amount: tradeAmount,
+      order_date: orderDate,
+      goods_name: goodsName,
+      mch_return_msg: mchReturnMsg,
+    };
+    if (resolvedPageUrl) {
+      params.page_url = resolvedPageUrl;
+    }
+
+    params.sign = this.generateNekPayMd5Sign(params, cfg.secretKey);
+    params.sign_type = 'MD5';
+
+    let data: any;
+    try {
+      const response = await axios.post(`${cfg.gatewayUrl}/pay/web`, qs.stringify(params), {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        timeout: 15000,
+      });
+      data = response.data;
+    } catch (err: any) {
+      const errMsg =
+        err?.response?.data?.tradeMsg ||
+        err?.response?.data?.msg ||
+        err?.message ||
+        'Failed to communicate with NEKpay gateway';
+      throw new Error(`NEKpay error: ${errMsg}`);
+    }
+
+    if (!data || data.respCode !== 'SUCCESS' || String(data.tradeResult) !== '1' || !data.payInfo) {
+      throw new Error(
+        data?.tradeMsg ? `NEKpay error: ${data.tradeMsg}` : 'Failed to create NEKpay order'
+      );
+    }
+
+    if (data.sign && !this.verifyNekPayMd5Sign(data, cfg.secretKey, data.sign)) {
+      AppLogger.warn(`[CoinService: createNekPayOrder] Sync response signature mismatch for ${mchOrderNo}`);
+    }
+
+    await GatewayOrder.create({
+      gateway: 'nekpay',
+      mchOrderNo,
+      platformOrderNo: data.orderNo ? String(data.orderNo) : undefined,
+      userId: user._id,
+      packageId: pkg._id,
+      audience,
+      platform,
+      mchId: cfg.mchId,
+      payType: resolvedPayType,
+      mode: cfg.mode,
+      usdPrice,
+      exchangeRate: inrRate,
+      localCurrency: userCountry.currencyCode,
+      localAmount: localConverted.localPrice,
+      chargedCurrency: 'INR',
+      chargedAmount: inrAmount,
+      payUrl: data.payInfo,
+      status: 'pending',
+    });
+
+    return {
+      success: true,
+      orderId: mchOrderNo,
+      mchOrderNo,
+      nekpayOrderNo: data.orderNo || null,
+      payUrl: data.payInfo,
+      payInfo: data.payInfo,
+      checkoutUrl: data.payInfo,
+      orderAmount: inrAmount,
+      orderCurrency: 'INR',
+      usdAmount: usdPrice,
+      originalUsdPrice: usdPrice,
+      exchangeRate: localConverted.exchangeRate,
+      localCurrency: userCountry.currencyCode,
+      localCurrencySymbol: userCountry.currencySymbol,
+      localAmount: localConverted.localPrice,
+      inrAmount,
+      chargedCurrency: 'INR',
+      chargedAmount: inrAmount,
+      environment: cfg.isTestMode ? 'TEST' : 'PRODUCTION',
+      mode: cfg.mode,
+      audience,
+      package: {
+        id: pkg._id,
+        name: pkg.name,
+        coins: pkg.coins,
+        bonus: pkg.bonus || 0,
+        price: usdPrice,
+        currency: 'USD',
+        targetAudience: pkg.targetAudience,
+      },
+      user: {
+        name: user.name || 'User',
+        email: user.email || '',
+        phone: user.mobile || '',
+      },
+    };
+  }
+
+  async queryNekPayOrder(mchOrderNo: string, preferredMchId?: string) {
+    const cfg = await this.getNekPayConfig();
+    const useTestCreds = preferredMchId
+      ? preferredMchId === cfg.testMchId
+      : cfg.isTestMode;
+    const mchId = useTestCreds ? cfg.testMchId : cfg.mchId;
+    const secretKey = useTestCreds ? cfg.testSecretKey : cfg.secretKey;
+
+    if (!mchId || !secretKey) {
+      throw new Error('NEKpay credentials are not configured on server');
+    }
+
+    const params: Record<string, any> = {
+      mch_id: mchId,
+      mch_order_no: mchOrderNo,
+    };
+    params.sign = this.generateNekPayMd5Sign(params, secretKey);
+    params.sign_type = 'MD5';
+
+    let data: any;
+    try {
+      const response = await axios.post(`${cfg.gatewayUrl}/query/order`, qs.stringify(params), {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        transformResponse: [(raw) => raw],
+        timeout: 15000,
+      });
+      const rawText = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
+      // Preserve exact decimal formatting (e.g. 500.00) and large integer IDs (orderNo) for MD5 signature verification
+      const normalizedJsonText = rawText.replace(
+        /"(tradeAmount|oriAmount|amount|orderNo)":\s*(-?[0-9]+(?:\.[0-9]+)?)/g,
+        '"$1":"$2"'
+      );
+      data = JSON.parse(normalizedJsonText);
+    } catch (err: any) {
+      const errMsg =
+        err?.response?.data?.tradeMsg ||
+        err?.response?.data?.msg ||
+        err?.message ||
+        'Unable to query order from NEKpay';
+      throw new Error(`NEKpay order query failed: ${errMsg}`);
+    }
+
+    if (!data || data.respCode !== 'SUCCESS') {
+      throw new Error(data?.tradeMsg ? `NEKpay query error: ${data.tradeMsg}` : 'NEKpay order query failed');
+    }
+
+    if (data.sign && !this.verifyNekPayMd5Sign(data, secretKey, data.sign)) {
+      throw new Error('Invalid signature in NEKpay order query response');
+    }
+
+    return data;
+  }
+
+  private async fulfillNekPayOrder(params: {
+    mchOrderNo: string;
+    platformOrderNo?: string;
+    paidAmount?: number;
+    userIdHint?: string;
+    packageIdHint?: string;
+    audienceHint?: string;
+    merRetMsg?: string;
+    callbackPayload?: Record<string, any>;
+    sourceLabel?: string;
+  }) {
+    const { mchOrderNo, platformOrderNo, paidAmount, merRetMsg, callbackPayload, sourceLabel } = params;
+
+    const orderDoc = await GatewayOrder.findOne({ gateway: 'nekpay', mchOrderNo });
+
+    const dupConditions: any[] = [{ transactionId: mchOrderNo }];
+    if (platformOrderNo) dupConditions.push({ receipt: platformOrderNo });
+    const existingHistory = await CoinHistory.findOne({
+      $or: dupConditions,
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+
+    if (existingHistory) {
+      const existingUser = await User.findById(existingHistory.userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Payment already processed',
+        transactionId: existingHistory.transactionId,
+        orderId: mchOrderNo,
+        nekpayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || existingHistory.receipt || null,
+        addedCoins: existingHistory.amount,
+        baseCoins: existingHistory.baseCoins ?? existingHistory.amount,
+        bonusCoins: existingHistory.bonusCoins ?? 0,
+        wallet: existingHistory.wallet || 'coins',
+        currentCoins: existingUser?.coins || 0,
+        currentCoinSellerCoins: existingUser?.coinSellerCoins || 0,
+      };
+    }
+
+    // Resolve userId, packageId, audience from GatewayOrder -> merRetMsg -> hints
+    let resolvedUserId = orderDoc?.userId?.toString() || params.userIdHint || '';
+    let resolvedPackageId = orderDoc?.packageId?.toString() || params.packageIdHint || '';
+    let resolvedAudience: RechargeAudience | undefined =
+      orderDoc?.audience || (params.audienceHint ? this.normalizeAudience(params.audienceHint) : undefined);
+
+    if (merRetMsg && typeof merRetMsg === 'string') {
+      const parts = merRetMsg.split(/[_|]/);
+      if (parts.length >= 2) {
+        if (!resolvedUserId && mongoose.Types.ObjectId.isValid(parts[0])) {
+          resolvedUserId = parts[0];
+        }
+        if (!resolvedPackageId && mongoose.Types.ObjectId.isValid(parts[1])) {
+          resolvedPackageId = parts[1];
+        }
+        if (!resolvedAudience && parts[2]) {
+          resolvedAudience = this.normalizeAudience(parts[2]);
+        }
+      }
+    }
+
+    if (!resolvedUserId || !mongoose.Types.ObjectId.isValid(resolvedUserId)) {
+      throw new Error('Could not resolve user for NEKpay order');
+    }
+    if (!resolvedPackageId || !mongoose.Types.ObjectId.isValid(resolvedPackageId)) {
+      throw new Error('Could not resolve coin package for NEKpay order');
+    }
+
+    const pkg = await CoinPackage.findById(resolvedPackageId);
+    if (!pkg) {
+      throw new Error('Corresponding coin package not found for this NEKpay order');
+    }
+
+    if (!resolvedAudience) {
+      resolvedAudience = pkg.targetAudience === 'seller' ? 'seller' : 'user';
+    }
+
+    await this.paymentMethodService.assertPackageAllowedForAudience(pkg.targetAudience, resolvedAudience);
+
+    if (resolvedAudience === 'seller') {
+      const targetUser = await User.findById(resolvedUserId).select('isCoinseller');
+      if (targetUser && !targetUser.isCoinseller) {
+        await User.findByIdAndUpdate(resolvedUserId, { isCoinseller: true, isCoinsellerActive: true });
+      }
+    }
+
+    const exchangeService = ExchangeRateService.getInstance();
+    const usdPrice = orderDoc?.usdPrice ?? Number(pkg.price);
+    const inrRate = orderDoc?.exchangeRate ?? exchangeService.getRate('INR');
+    const expectedInr = orderDoc?.chargedAmount ?? exchangeService.roundLocalPrice(usdPrice * inrRate, 'INR');
+    const resolvedChargedAmount = paidAmount && Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : expectedInr;
+
+    if (
+      paidAmount &&
+      Number.isFinite(paidAmount) &&
+      orderDoc?.chargedAmount &&
+      paidAmount + 1 < orderDoc.chargedAmount
+    ) {
+      throw new Error(
+        `Paid amount (${paidAmount} INR) is less than expected order amount (${orderDoc.chargedAmount} INR)`
+      );
+    }
+
+    let alreadyCreditedByConcurrentTx = false;
+    let creditResult: any = null;
+    let historyRecord: any = null;
+
+    await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+
+      const txExistingQuery = CoinHistory.findOne({
+        $or: dupConditions,
+        type: 'recharge',
+        status: { $nin: NON_COMPLETED_COIN_STATUSES },
+      });
+      if (session) txExistingQuery.session(session);
+      const txExisting = await txExistingQuery;
+      if (txExisting) {
+        alreadyCreditedByConcurrentTx = true;
+        historyRecord = txExisting;
+        return;
+      }
+
+      if (orderDoc) {
+        const claimed = await GatewayOrder.findOneAndUpdate(
+          { _id: orderDoc._id, status: { $ne: 'completed' } },
+          {
+            $set: {
+              status: 'completed',
+              completedAt: new Date(),
+              ...(platformOrderNo ? { platformOrderNo } : {}),
+              ...(callbackPayload ? { callbackPayload } : {}),
+            },
+          },
+          { ...sessionOpt, new: true }
+        );
+        if (!claimed) {
+          alreadyCreditedByConcurrentTx = true;
+          return;
+        }
+      }
+
+      const creditRes = await this.creditRechargeCoins(resolvedUserId, pkg, resolvedAudience!, session);
+      creditResult = creditRes;
+
+      const resolvedReceipt = platformOrderNo || orderDoc?.platformOrderNo || undefined;
+      const bonusSuffix = creditRes.bonusCoins > 0 ? ` + ${creditRes.bonusCoins} Bonus` : '';
+      const sourceTag = sourceLabel ? ` (${sourceLabel})` : '';
+      const orderNoSuffix = resolvedReceipt ? ` | NEKpay Order: ${resolvedReceipt}` : '';
+
+      const created = await CoinHistory.create(
+        [
+          {
+            userId: resolvedUserId,
+            packageId: pkg._id,
+            amount: creditRes.baseCoins,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
+            type: 'recharge',
+            wallet: creditRes.wallet,
+            status: 'completed',
+            paymentGateway: 'NEKpay',
+            description: `Recharged with ${pkg.name}${bonusSuffix} ($${pkg.price} USD) via NEKpay (${resolvedAudience})${sourceTag}${orderNoSuffix}`,
+            transactionId: mchOrderNo,
+            receipt: resolvedReceipt,
+            originalUsdPrice: usdPrice,
+            localCurrency: orderDoc?.localCurrency || 'INR',
+            localAmount: orderDoc?.localAmount ?? resolvedChargedAmount,
+            exchangeRate: inrRate,
+            chargedCurrency: 'INR',
+            chargedAmount: resolvedChargedAmount,
+          },
+        ],
+        sessionOpt
+      );
+      historyRecord = created[0];
+
+      await this.createRechargeBonusHistory(
+        {
+          userId: resolvedUserId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: 'NEKpay',
+          txId: mchOrderNo,
+          receipt: resolvedReceipt,
+        },
+        session
+      );
+    });
+
+    if (alreadyCreditedByConcurrentTx || !creditResult) {
+      const latestUser = await User.findById(resolvedUserId).select('coins beans coinSellerCoins');
+      const latestHistory =
+        historyRecord ||
+        (await CoinHistory.findOne({
+          $or: dupConditions,
+          type: 'recharge',
+          status: { $nin: NON_COMPLETED_COIN_STATUSES },
+        }));
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Payment already processed',
+        transactionId: latestHistory?.transactionId || mchOrderNo,
+        orderId: mchOrderNo,
+        nekpayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || null,
+        addedCoins: latestHistory?.amount || 0,
+        currentCoins: latestUser?.coins || 0,
+        currentCoinSellerCoins: latestUser?.coinSellerCoins || 0,
+      };
+    }
+
+    const updatedUser = await User.findById(resolvedUserId).select('coins beans coinSellerCoins');
+    const newBal =
+      creditResult.wallet === 'coinSellerCoins'
+        ? updatedUser?.coinSellerCoins || 0
+        : updatedUser?.coins || 0;
+
+    try {
+      const { ChatService } = require('./ChatService');
+      const chatService: any = Container.get(ChatService);
+      const bonusMsg =
+        creditResult.bonusCoins > 0
+          ? ` (+${creditResult.bonusCoins} bonus coins = ${creditResult.totalCoins} total)`
+          : '';
+      await chatService.sendSystemMessage(
+        resolvedUserId,
+        'Recharge Successful',
+        `🎉 Recharge Successful! You have recharged ${creditResult.baseCoins} coins${bonusMsg} via NEKpay. Updated Balance: ${newBal} Coins.`,
+        {
+          isRecharge: true,
+          amount: creditResult.totalCoins,
+          baseCoins: creditResult.baseCoins,
+          bonusCoins: creditResult.bonusCoins,
+          fromUserId: 0,
+          fromUserName: 'NEKpay',
+          newBalance: newBal,
+          wallet: creditResult.wallet,
+          isCoinseller: creditResult.wallet === 'coinSellerCoins',
+        }
+      );
+    } catch (err: any) {
+      AppLogger.warn(`[CoinService: fulfillNekPayOrder] Failed to send system message: ${err?.message}`);
+    }
+
+    return {
+      success: true,
+      message: 'NEKpay payment verified and coins added successfully',
+      transactionId: mchOrderNo,
+      orderId: mchOrderNo,
+      nekpayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || null,
+      addedCoins: creditResult.totalCoins,
+      baseCoins: creditResult.baseCoins,
+      bonusCoins: creditResult.bonusCoins,
+      audience: resolvedAudience,
+      wallet: creditResult.wallet,
+      currentCoins: updatedUser?.coins || 0,
+      currentCoinSellerCoins: updatedUser?.coinSellerCoins || 0,
+      history: historyRecord,
+    };
+  }
+
+  async verifyNekPayPayment(
+    userId: string,
+    orderId: string,
+    packageId?: string,
+    audienceRaw?: string
+  ) {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) {
+      throw new Error('orderId is required');
+    }
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: 'nekpay',
+      $or: [{ mchOrderNo: cleanOrderId }, { platformOrderNo: cleanOrderId }],
+    });
+
+    if (orderDoc && orderDoc.userId.toString() !== userId.toString()) {
+      throw new Error('This NEKpay order does not belong to the authenticated user');
+    }
+
+    const mchOrderNo = orderDoc?.mchOrderNo || cleanOrderId;
+
+    const existingHistory = await CoinHistory.findOne({
+      transactionId: mchOrderNo,
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+
+    if (existingHistory) {
+      const user = await User.findById(userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        message: 'Payment already processed',
+        transactionId: existingHistory.transactionId,
+        orderId: mchOrderNo,
+        addedCoins: existingHistory.amount,
+        currentCoins: user?.coins || 0,
+        currentCoinSellerCoins: user?.coinSellerCoins || 0,
+        alreadyProcessed: true,
+      };
+    }
+
+    const nekOrder = await this.queryNekPayOrder(mchOrderNo, orderDoc?.mchId);
+    const tradeResult = String(nekOrder.tradeResult ?? '');
+
+    if (tradeResult === '2') {
+      if (orderDoc && orderDoc.status === 'pending') {
+        await GatewayOrder.updateOne({ _id: orderDoc._id, status: 'pending' }, { $set: { status: 'failed' } });
+      }
+      throw new Error('NEKpay payment failed');
+    }
+
+    if (tradeResult !== '1') {
+      throw new Error(
+        `Order is not paid yet. Current status: ${tradeResult === '0' ? 'UNPAID' : tradeResult || 'UNKNOWN'}`
+      );
+    }
+
+    const paidAmount = Number(nekOrder.tradeAmount || nekOrder.oriAmount || 0);
+    return this.fulfillNekPayOrder({
+      mchOrderNo,
+      platformOrderNo: nekOrder.orderNo ? String(nekOrder.orderNo) : undefined,
+      paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+      userIdHint: userId,
+      packageIdHint: packageId,
+      audienceHint: audienceRaw,
+    });
+  }
+
+  async processNekPayCallback(payload: Record<string, any>, clientIp?: string) {
+    const cfg = await this.getNekPayConfig();
+    const normalizedIp = String(clientIp || '').replace(/^::ffff:/, '').trim();
+
+    AppLogger.info(
+      `[CoinService: processNekPayCallback] IP=${normalizedIp || 'unknown'}, mchId=${payload?.mchId}, mchOrderNo=${payload?.mchOrderNo}, tradeResult=${payload?.tradeResult}`
+    );
+
+    if (cfg.verifyCallbackIp && cfg.callbackIp) {
+      const allowedIps = cfg.callbackIp.split(',').map((ip) => ip.trim()).filter(Boolean);
+      if (allowedIps.length > 0 && !allowedIps.includes(normalizedIp)) {
+        throw new Error(`Unauthorized NEKpay callback IP: ${normalizedIp || 'unknown'}`);
+      }
+    }
+
+    if (!payload || !payload.mchOrderNo || !payload.sign) {
+      throw new Error('Invalid NEKpay callback payload');
+    }
+
+    // Select matching secret key based on incoming mchId (supports test account callbacks seamlessly)
+    const incomingMchId = String(payload.mchId || '').trim();
+    const verifyKey =
+      incomingMchId && incomingMchId === cfg.testMchId
+        ? cfg.testSecretKey
+        : incomingMchId && incomingMchId === cfg.prodMchId && cfg.prodSecretKey
+        ? cfg.prodSecretKey
+        : cfg.secretKey;
+
+    if (!this.verifyNekPayMd5Sign(payload, verifyKey, payload.sign)) {
+      throw new Error('Invalid signature from NEKpay webhook');
+    }
+
+    const tradeResult = String(payload.tradeResult ?? '');
+    const mchOrderNo = String(payload.mchOrderNo).trim();
+
+    if (tradeResult !== '1') {
+      if (tradeResult === '2') {
+        await GatewayOrder.updateOne(
+          { gateway: 'nekpay', mchOrderNo, status: 'pending' },
+          { $set: { status: 'failed', callbackPayload: payload } }
+        ).catch(() => {});
+      }
+      return {
+        success: true,
+        message: `NEKpay callback received for non-paid status: ${tradeResult}`,
+      };
+    }
+
+    const paidAmount = Number(payload.amount || payload.oriAmount || 0);
+    return this.fulfillNekPayOrder({
+      mchOrderNo,
+      platformOrderNo: payload.orderNo ? String(payload.orderNo) : undefined,
+      paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+      merRetMsg: payload.merRetMsg ? String(payload.merRetMsg) : undefined,
+      callbackPayload: payload,
+      sourceLabel: 'Webhook',
+    });
+  }
+
+  async syncNekPayOrder(orderOrPlatformNo: string) {
+    const cleanId = String(orderOrPlatformNo || '').trim();
+    if (!cleanId) throw new Error('orderId is required');
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: 'nekpay',
+      $or: [{ mchOrderNo: cleanId }, { platformOrderNo: cleanId }],
+    });
+
+    const historyByReceipt = !orderDoc
+      ? await CoinHistory.findOne({
+          $or: [{ transactionId: cleanId }, { receipt: cleanId }],
+          paymentGateway: /nekpay/i,
+        })
+      : null;
+
+    const mchOrderNo = orderDoc?.mchOrderNo || historyByReceipt?.transactionId || cleanId;
+    const nekOrder = await this.queryNekPayOrder(mchOrderNo, orderDoc?.mchId);
+    const tradeResult = String(nekOrder.tradeResult ?? '');
+
+    if (tradeResult === '1') {
+      const paidAmount = Number(nekOrder.tradeAmount || nekOrder.oriAmount || 0);
+      const fulfillRes = await this.fulfillNekPayOrder({
+        mchOrderNo,
+        platformOrderNo: nekOrder.orderNo ? String(nekOrder.orderNo) : undefined,
+        paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+        sourceLabel: 'Synced by Admin',
+      });
+      return {
+        orderId: mchOrderNo,
+        nekpayOrderNo: nekOrder.orderNo || null,
+        tradeResult,
+        paymentStatus: 'completed',
+        alreadyCompleted: Boolean(fulfillRes.alreadyProcessed),
+        justCredited: !fulfillRes.alreadyProcessed,
+        coins: fulfillRes.addedCoins,
+        message: fulfillRes.alreadyProcessed
+          ? 'This order was already completed and coins were credited.'
+          : `Order verified with NEKpay! Successfully credited ${fulfillRes.addedCoins} coins to user.`,
+        nekpayOrder: nekOrder,
+      };
+    }
+
+    if (tradeResult === '2' && orderDoc && orderDoc.status === 'pending') {
+      await GatewayOrder.updateOne({ _id: orderDoc._id, status: 'pending' }, { $set: { status: 'failed' } });
+    }
+
+    return {
+      orderId: mchOrderNo,
+      nekpayOrderNo: nekOrder.orderNo || null,
+      tradeResult,
+      paymentStatus: tradeResult === '2' ? 'failed' : 'pending',
+      message: `Order status on NEKpay is '${tradeResult === '0' ? 'UNPAID' : tradeResult === '2' ? 'FAILED' : tradeResult}'. Payment not completed.`,
+      nekpayOrder: nekOrder,
+    };
   }
 }

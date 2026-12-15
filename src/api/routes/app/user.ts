@@ -283,7 +283,7 @@ export default (router: Router) => {
       const userId = req.user.id;
       const user = await User.findById(userId);
 
-      const richCoins = user && user.wealthCoins !== undefined ? user.wealthCoins : (user?.coins || 0);
+      const richCoins = user ? await levelService.resolveUserWealthCoins(userId, user.wealthCoins) : 0;
       const charmCoins = user?.charmCoins || 0;
 
       const currentRichLevelInfo = await levelService.getLevelInfoForCoins(richCoins, 'rich');

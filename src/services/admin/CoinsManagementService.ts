@@ -410,7 +410,7 @@ export class CoinsManagementService {
       totalDebitedAgg,
     ] = await Promise.all([
       CoinHistory.aggregate([
-        { $match: { userId: userObjectId, wallet: { $ne: 'beans' }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, type: { $in: ['recharge', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
+        { $match: { userId: userObjectId, wallet: { $nin: ['beans', 'coinSellerCoins'] }, status: { $nin: NON_COMPLETED_COIN_STATUSES }, amount: { $gt: 0 }, type: { $in: ['recharge', 'recharge_bonus', 'coin_purchase', 'purchase', 'custom_recharge'] } } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       CoinHistory.aggregate([
@@ -497,7 +497,7 @@ export class CoinsManagementService {
       level: {
         name: typeof richLevelInfo?.name === 'string' ? richLevelInfo.name : 'Bronze Explorer',
         levelNumber: typeof wealthLevel === 'number' ? wealthLevel : 1,
-        wealthCoins: user.wealthCoins || 0,
+        wealthCoins: await this.levelService.resolveUserWealthCoins(user._id, user.wealthCoins),
       },
       historySummary: {
         totalTransactions: historyTotal,
@@ -520,8 +520,9 @@ export class CoinsManagementService {
     amount: number;
     action: 'add' | 'deduct';
     description?: string;
+    isBonus?: boolean;
   }) {
-    const { identifier, amount, action, description } = params;
+    const { identifier, amount, action, description, isBonus } = params;
     if (!identifier || String(identifier).trim() === '') {
       throw new Error('User identifier is required');
     }
@@ -557,7 +558,8 @@ export class CoinsManagementService {
     const updatedUser = await this.userService.adjustUserCoins(
       user._id.toString(),
       signedAmount,
-      description
+      description,
+      { isBonus: Boolean(isBonus) }
     );
 
     return {
@@ -568,6 +570,7 @@ export class CoinsManagementService {
         name: updatedUser.name,
         email: updatedUser.email,
         coins: updatedUser.coins,
+        wealthCoins: updatedUser.wealthCoins || 0,
       },
       action,
       amount: numAmount,

@@ -53,35 +53,42 @@ export class ProfileService {
       throw new Error('USER_NOT_FOUND');
     }
 
-    // Auto-heal missing country/nationality for users who registered via mobile number
-    const hasProfileCountry = Boolean(
-      profile.countryId ||
-      (profile.country && String(profile.country).trim() !== '') ||
-      (profile.nationality && String(profile.nationality).trim() !== '')
-    );
-    if (!hasProfileCountry && profile.mobile) {
-      const mobileDigits = String(profile.mobile).replace(/\D/g, '');
-      if (mobileDigits.length >= 7) {
-        const resolved = await resolveCountryFromSignals({ extension: mobileDigits });
-        if (resolved?.countryId) {
-          await User.updateOne(
-            { _id: profile._id },
-            {
-              $set: {
-                countryId: resolved.countryId,
-                country: resolved.country,
-                countryCode: resolved.country,
-                nationality: resolved.country,
-              },
-            }
-          );
-          const countryDoc = await Country.findById(resolved.countryId);
-          if (countryDoc) {
-            (profile as any).countryId = countryDoc;
+    // Auto-heal missing country/nationality fields for users who have partial country or mobile dial prefix
+    const hasId = Boolean(profile.countryId);
+    const hasCountry = Boolean(profile.country && String(profile.country).trim() !== '');
+    const hasCode = Boolean((profile as any).countryCode && String((profile as any).countryCode).trim() !== '');
+    const hasNat = Boolean((profile as any).nationality && String((profile as any).nationality).trim() !== '');
+    if (!hasId || !hasCountry || !hasCode || !hasNat) {
+      const rawMobile = profile.mobile ? String(profile.mobile).trim() : '';
+      const mobileDigits = rawMobile.replace(/\D/g, '');
+      const hasDialPrefix = rawMobile.startsWith('+') || mobileDigits.length >= 11;
+      const existingSignal = [
+        typeof profile.country === 'string' ? profile.country.trim() : '',
+        (profile as any).countryCode ? String((profile as any).countryCode).trim() : '',
+        (profile as any).nationality ? String((profile as any).nationality).trim() : '',
+      ].find((v) => v && !/^\+?\d+$/.test(v));
+
+      const resolved = await resolveCountryFromSignals({
+        countryId: profile.countryId ? String((profile.countryId as any)?._id || profile.countryId) : undefined,
+        countryCode: existingSignal,
+        extension: hasDialPrefix ? mobileDigits : undefined,
+      });
+      if (resolved?.countryId || resolved?.country || existingSignal) {
+        const isoCode = resolved?.country || (existingSignal && existingSignal.length <= 3 ? existingSignal.toUpperCase() : undefined);
+        const patch: Record<string, any> = {};
+        if (!hasId && resolved?.countryId) patch.countryId = resolved.countryId;
+        if (!hasCountry && isoCode) patch.country = isoCode;
+        if (!hasCode && isoCode) patch.countryCode = isoCode;
+        if (!hasNat && isoCode) patch.nationality = isoCode;
+        if (Object.keys(patch).length > 0) {
+          await User.updateOne({ _id: profile._id }, { $set: patch });
+          if (patch.countryId) {
+            const countryDoc = await Country.findById(patch.countryId);
+            if (countryDoc) (profile as any).countryId = countryDoc;
           }
-          (profile as any).country = resolved.country;
-          (profile as any).countryCode = resolved.country;
-          (profile as any).nationality = resolved.country;
+          if (patch.country) (profile as any).country = patch.country;
+          if (patch.countryCode) (profile as any).countryCode = patch.countryCode;
+          if (patch.nationality) (profile as any).nationality = patch.nationality;
         }
       }
     }
@@ -107,21 +114,10 @@ export class ProfileService {
 
     const visitorsCount = await UserVisitor.distinct('visitorId', { userId }).then(ids => ids.length);
 
-    // Accurate wealthCoins & charmCoins (fallback to CoinHistory spent/earned if 0)
-    let richCoins = profile.wealthCoins || 0;
+    // Canonical wealthCoins (historical recharges + bonuses + credits, strictly excluding deductions)
+    const richCoins = await this.levelService.resolveUserWealthCoins(profile._id, profile.wealthCoins);
+    profile.wealthCoins = richCoins;
     let charmCoins = profile.charmCoins || 0;
-
-    if (richCoins === 0) {
-      const spentAgg = await CoinHistory.aggregate([
-        { $match: { userId: profile._id, amount: { $lt: 0 }, type: { $in: ['gift_sent', 'call_spent'] } } },
-        { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } }
-      ]);
-      const lifetimeSpent = spentAgg[0]?.total || 0;
-      richCoins = Math.max(lifetimeSpent, profile.coins || 0);
-      if (lifetimeSpent > 0 && !profile.wealthCoins) {
-        await User.updateOne({ _id: profile._id }, { $set: { wealthCoins: lifetimeSpent } });
-      }
-    }
 
     if (charmCoins === 0) {
       const earnedAgg = await CoinHistory.aggregate([
@@ -521,11 +517,13 @@ export class ProfileService {
       delete data.country;
       delete data.nationality;
     } else if (data.countryId || data.countryCode || data.country || data.nationality || existingUser.mobile) {
-      const mobileDigits = existingUser.mobile ? String(existingUser.mobile).replace(/\D/g, '') : '';
+      const rawMobile = existingUser.mobile ? String(existingUser.mobile).trim() : '';
+      const mobileDigits = rawMobile.replace(/\D/g, '');
+      const hasDialPrefix = rawMobile.startsWith('+') || mobileDigits.length >= 11;
       const resolved = await resolveCountryFromSignals({
         countryId: data.countryId,
         countryCode: data.countryCode || data.country,
-        extension: mobileDigits || undefined,
+        extension: hasDialPrefix ? mobileDigits : undefined,
       });
       if (resolved?.countryId) {
         data.countryId = resolved.countryId;
@@ -589,21 +587,10 @@ export class ProfileService {
 
     const visitorsCount = await UserVisitor.distinct('visitorId', { userId }).then(ids => ids.length);
 
-    // Accurate wealthCoins & charmCoins (fallback to CoinHistory spent/earned if 0)
-    let richCoins = updatedUser.wealthCoins || 0;
+    // Canonical wealthCoins (historical recharges + bonuses + credits, strictly excluding deductions)
+    const richCoins = await this.levelService.resolveUserWealthCoins(updatedUser._id, updatedUser.wealthCoins);
+    updatedUser.wealthCoins = richCoins;
     let charmCoins = updatedUser.charmCoins || 0;
-
-    if (richCoins === 0) {
-      const spentAgg = await CoinHistory.aggregate([
-        { $match: { userId: updatedUser._id, amount: { $lt: 0 }, type: { $in: ['gift_sent', 'call_spent'] } } },
-        { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } }
-      ]);
-      const lifetimeSpent = spentAgg[0]?.total || 0;
-      richCoins = Math.max(lifetimeSpent, updatedUser.coins || 0);
-      if (lifetimeSpent > 0 && !updatedUser.wealthCoins) {
-        await User.updateOne({ _id: updatedUser._id }, { $set: { wealthCoins: lifetimeSpent } });
-      }
-    }
 
     if (charmCoins === 0) {
       const earnedAgg = await CoinHistory.aggregate([

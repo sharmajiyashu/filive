@@ -1,5 +1,8 @@
 import { Service } from 'typedi';
+import mongoose from 'mongoose';
 import Level from '../../models/Level';
+import User from '../../models/User';
+import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../models/CoinHistory';
 import { DEFAULT_LEVEL_DEFINITIONS } from '../../seeders/LevelSeeder';
 
 function getLevelRangeText(levelNumber: number): string {
@@ -52,6 +55,71 @@ export class LevelService {
     this.cache = {};
   }
 
+  /**
+   * Computes canonical historical recharge + bonus coins (strictly excluding deductions and seller stock),
+   * and backfills `user.wealthCoins` if MongoDB is behind CoinHistory.
+   */
+  public async resolveUserWealthCoins(
+    userId: string | mongoose.Types.ObjectId,
+    currentWealthCoins?: number | null,
+    syncToDb: boolean = true
+  ): Promise<number> {
+    const baseWealth = Math.max(0, Number(currentWealthCoins) || 0);
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId.toString())) {
+      return baseWealth;
+    }
+
+    const userObjectId = new mongoose.Types.ObjectId(userId.toString());
+    const creditTypes = [
+      'recharge',
+      'recharge_bonus',
+      'coin_purchase',
+      'purchase',
+      'custom_recharge',
+      'transfer',
+      'beans_to_coins',
+      'referral_reward',
+      'exchange',
+    ];
+
+    const agg = await CoinHistory.aggregate([
+      {
+        $match: {
+          userId: userObjectId,
+          amount: { $gt: 0 },
+          type: { $in: creditTypes },
+          wallet: { $nin: ['beans', 'coinSellerCoins'] },
+          status: { $nin: NON_COMPLETED_COIN_STATUSES },
+          $or: [
+            { wallet: 'coins' },
+            {
+              $and: [
+                { description: { $not: /\(seller\)/i } },
+                { description: { $not: /\(trader\)/i } },
+                { description: { $not: /coin seller/i } },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: '$amount' },
+        },
+      },
+    ]);
+
+    const historicalCredits = Math.max(0, Number(agg[0]?.total || 0));
+    const resolved = Math.max(baseWealth, historicalCredits);
+
+    if (syncToDb && resolved > baseWealth) {
+      await User.updateOne({ _id: userObjectId }, { $set: { wealthCoins: resolved } }).catch(() => {});
+    }
+
+    return resolved;
+  }
+
   private async getCachedLevels(type: 'rich' | 'charm'): Promise<any[]> {
     const now = Date.now();
     if (this.cache[type] && this.cache[type].expiresAt > now) {
@@ -95,26 +163,37 @@ export class LevelService {
     }
 
     // Find current level based on coin count
-    let currentLevel = levels.find(l => coins >= l.minCoins && coins <= l.maxCoins);
+    const safeCoins = Math.max(0, Number(coins) || 0);
+    const rawSorted = [...levels].sort(
+      (a, b) => (Number(a.minCoins || 0) - Number(b.minCoins || 0)) || (Number(a.levelNumber || 0) - Number(b.levelNumber || 0))
+    );
+    const hasPositiveTiers = rawSorted.some(l => Number(l.levelNumber || 0) > 0);
+    const effectiveLevels = hasPositiveTiers
+      ? rawSorted.filter(
+          l => !(Number(l.levelNumber || 0) === 0 && Number(l.minCoins || 0) === 0 && Number(l.maxCoins || 0) === 0)
+        )
+      : rawSorted;
 
-    // If coins exceed the max of the highest level, cap at the highest level
-    if (!currentLevel && coins > levels[levels.length - 1].maxCoins) {
-      currentLevel = levels[levels.length - 1];
+    // Pick the highest tier whose minCoins threshold is reached so boundary values (e.g. 20,000) level up immediately
+    let currentIndex = 0;
+    for (let i = 0; i < effectiveLevels.length; i++) {
+      if (safeCoins >= Number(effectiveLevels[i].minCoins || 0)) {
+        currentIndex = i;
+      }
     }
 
-    if (!currentLevel) {
-      currentLevel = levels[0];
-    }
-
-    // Find the next level in sequence
-    const currentIndex = levels.findIndex(l => l.levelNumber === currentLevel!.levelNumber);
-    const nextLevel = (currentIndex >= 0 && currentIndex < levels.length - 1) ? levels[currentIndex + 1] : null;
+    const currentLevel = effectiveLevels[currentIndex] || rawSorted[0];
+    const nextLevel = currentIndex >= 0 && currentIndex < effectiveLevels.length - 1 ? effectiveLevels[currentIndex + 1] : null;
 
     let progressPercentage = 0;
     if (nextLevel) {
-      const range = currentLevel.maxCoins - currentLevel.minCoins;
+      const tierStart = Number(currentLevel.minCoins || 0);
+      const nextMin = Number(nextLevel.minCoins || 0);
+      const fallbackMax = Number(currentLevel.maxCoins || 0);
+      const range = nextMin > tierStart ? nextMin - tierStart : fallbackMax - tierStart;
       if (range > 0) {
-        progressPercentage = ((coins - currentLevel.minCoins) / range) * 100;
+        const rawPct = ((safeCoins - tierStart) / range) * 100;
+        progressPercentage = Math.min(100, Math.max(0, Math.round(rawPct * 100) / 100));
       } else {
         progressPercentage = 100;
       }

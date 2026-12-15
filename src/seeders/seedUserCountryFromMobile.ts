@@ -30,7 +30,6 @@ export async function seedUserCountryFromMobile(options?: {
   const dryRun = Boolean(options?.dryRun);
 
   const users = await User.find({
-    mobile: { $exists: true, $nin: [null, ''] },
     $or: [
       { countryId: { $exists: false } },
       { countryId: null },
@@ -45,7 +44,7 @@ export async function seedUserCountryFromMobile(options?: {
       { nationality: '' },
     ],
   })
-    .select('_id name userId mobile countryId country countryCode nationality whatsappCountryCode')
+    .select('_id name userId mobile whatsapp countryId country countryCode nationality whatsappCountryCode')
     .lean();
 
   let updated = 0;
@@ -57,24 +56,40 @@ export async function seedUserCountryFromMobile(options?: {
     const digits = rawMobile.replace(/\D/g, '');
     const hasDialPrefix = rawMobile.startsWith('+') || digits.length >= 11;
 
-    const existingCode =
-      (typeof (user as any).country === 'string' && (user as any).country.trim()) ||
-      (typeof (user as any).countryCode === 'string' && (user as any).countryCode.trim()) ||
-      (typeof (user as any).nationality === 'string' && (user as any).nationality.trim()) ||
-      (typeof (user as any).whatsappCountryCode === 'string' &&
-        (user as any).whatsappCountryCode.trim()) ||
+    const rawWhatsapp = String((user as any).whatsapp || '').trim();
+    const waDigits = rawWhatsapp.replace(/\D/g, '');
+    const hasWaPrefix = rawWhatsapp.startsWith('+') || waDigits.length >= 11;
+
+    const waCodeDigits = String((user as any).whatsappCountryCode || '').replace(/\D/g, '');
+
+    const rawCountrySignals = [
+      (user as any).country,
+      (user as any).countryCode,
+      (user as any).nationality,
+    ]
+      .map((val) => (typeof val === 'string' ? val.trim() : ''))
+      .filter(Boolean);
+
+    const existingIsoOrName = rawCountrySignals.find((val) => !/^\+?\d+$/.test(val));
+    const numericCountrySignal = rawCountrySignals.find((val) => /^\+?\d+$/.test(val))?.replace(/\D/g, '');
+
+    const extensionSignal =
+      (hasDialPrefix ? digits : undefined) ||
+      (waCodeDigits || undefined) ||
+      (hasWaPrefix ? waDigits : undefined) ||
+      numericCountrySignal ||
       undefined;
 
     const resolved = await resolveCountryFromSignals({
       countryId: (user as any).countryId ? String((user as any).countryId) : undefined,
-      countryCode: existingCode,
-      extension: hasDialPrefix ? digits : undefined,
+      countryCode: existingIsoOrName,
+      extension: extensionSignal,
     });
 
     const fallbackCode =
       resolved?.country ||
-      (existingCode && existingCode.length <= 3 ? existingCode.toUpperCase() : undefined) ||
-      (hasDialPrefix ? isoFromDialCode(digits) : undefined) ||
+      (existingIsoOrName && existingIsoOrName.length <= 3 ? existingIsoOrName.toUpperCase() : undefined) ||
+      (extensionSignal ? isoFromDialCode(extensionSignal) : undefined) ||
       undefined;
 
     if (!resolved?.countryId && !fallbackCode) {

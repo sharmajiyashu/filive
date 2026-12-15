@@ -105,13 +105,26 @@ export async function resolveCountryObject(user: InstanceType<typeof User> | Rec
   }
 
   if (countrySignal || nationalitySignal || countryCodeSignal) {
-    const name = countrySignal || nationalitySignal || countryCodeSignal;
-    const code = countryCodeSignal || (name.length === 2 ? name.toUpperCase() : null);
+    const rawName = countrySignal || nationalitySignal || countryCodeSignal;
+    const isIso2 = /^[a-zA-Z]{2}$/.test(rawName);
+    const code = countryCodeSignal || (isIso2 ? rawName.toUpperCase() : null);
+    let displayName = rawName;
+    if (code && isIso2 && rawName.toUpperCase() === code.toUpperCase()) {
+      try {
+        const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+        displayName = regionNames.of(code.toUpperCase()) || rawName;
+      } catch {
+        displayName = rawName;
+      }
+    }
+    const flag =
+      rawUser.country_flag ||
+      (code && /^[a-zA-Z]{2}$/.test(code) ? `https://flagcdn.com/w160/${code.toLowerCase()}.png` : null);
     return {
       _id: null,
-      name,
+      name: displayName,
       code,
-      flag: rawUser.country_flag || null,
+      flag,
       phoneCode: null,
       countryCode: null,
       currencySymbol: null,
@@ -119,9 +132,13 @@ export async function resolveCountryObject(user: InstanceType<typeof User> | Rec
     };
   }
 
-  const mobileSignal = typeof rawUser.mobile === 'string' ? rawUser.mobile.replace(/\D/g, '') : '';
-  if (mobileSignal.length >= 7) {
-    const resolved = await resolveCountryFromSignals({ extension: mobileSignal });
+  const rawMobile = typeof rawUser.mobile === 'string' ? rawUser.mobile.trim() : '';
+  const mobileSignal = rawMobile.replace(/\D/g, '');
+  const hasDialPrefix = rawMobile.startsWith('+') || mobileSignal.length >= 11;
+  const waExt = typeof rawUser.whatsappCountryCode === 'string' ? rawUser.whatsappCountryCode.replace(/\D/g, '') : '';
+  const dialSignal = hasDialPrefix ? mobileSignal : waExt;
+  if (dialSignal.length >= 1) {
+    const resolved = await resolveCountryFromSignals({ extension: dialSignal });
     if (resolved?.countryId) {
       const country = await Country.findById(resolved.countryId);
       if (country) return formatCountryObject(country);
@@ -136,6 +153,7 @@ export type UserCountryAgeFields = {
   countryId: ReturnType<typeof formatCountryObject>;
   countryCode: string | null;
   country_flag: string | null;
+  nationality: string | null;
   age: number | null;
 };
 
@@ -150,6 +168,11 @@ export async function attachUserCountryAndAge<T extends Record<string, any>>(
   payload.countryId = country;
   payload.countryCode = country?.code ?? (typeof rawUser.countryCode === 'string' ? rawUser.countryCode : null);
   payload.country_flag = country?.flag ?? (typeof rawUser.country_flag === 'string' ? rawUser.country_flag : null);
+  payload.nationality =
+    country?.name ??
+    (typeof rawUser.nationality === 'string' && rawUser.nationality.trim() ? rawUser.nationality.trim() : null) ??
+    payload.countryCode ??
+    null;
   payload.age = ageFromDob(rawUser.dob);
 
   // Issue 3: Verification badge strictly requires approved face/video verification

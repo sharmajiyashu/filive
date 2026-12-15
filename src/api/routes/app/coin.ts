@@ -860,4 +860,165 @@ export default (router: Router) => {
       return res.status(400).json({ status: 'ERROR', error: error.message });
     }
   });
+
+  /**
+   * @swagger
+   * /app/coins/nekpay/create-order:
+   *   post:
+   *     summary: Create NEKpay Order for Coin Recharge (returns payUrl for WebView/Browser)
+   *     tags: [Coins]
+   *     security:
+   *       - bearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - packageId
+   *             properties:
+   *               packageId:
+   *                 type: string
+   *                 description: Coin package ID
+   *               audience:
+   *                 type: string
+   *                 enum: [user, seller]
+   *               payType:
+   *                 type: string
+   *                 description: Optional NEKpay channel code override (pay_type)
+   *               pageUrl:
+   *                 type: string
+   *                 description: Optional frontend return URL override
+   *     responses:
+   *       200:
+   *         description: NEKpay order created successfully with payUrl
+   */
+  coinRouter.post('/nekpay/create-order', appAuthMiddleware, async (req: any, res: Response) => {
+    try {
+      const packageId = req.body.packageId || req.body.package_id || req.body.id;
+      const audience = req.body.audience;
+      const payType = req.body.payType || req.body.pay_type;
+      const pageUrl = req.body.pageUrl || req.body.page_url;
+      if (!packageId) {
+        return ResponseWrapper.error(res, new Error('packageId is required'), 400);
+      }
+      const result = await coinService.createNekPayOrder(
+        req.user.id,
+        packageId,
+        audience,
+        'app',
+        { payType, pageUrl }
+      );
+      return ResponseWrapper.success(res, result, 'NEKpay order created successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
+   * @swagger
+   * /app/coins/nekpay/verify-payment:
+   *   post:
+   *     summary: Verify NEKpay Payment status with NEKpay server and credit coins
+   *     tags: [Coins]
+   *     security:
+   *       - bearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - orderId
+   *             properties:
+   *               orderId:
+   *                 type: string
+   *                 description: Merchant order number (mchOrderNo) returned by create-order
+   *               packageId:
+   *                 type: string
+   *               audience:
+   *                 type: string
+   *     responses:
+   *       200:
+   *         description: Payment verified and coins credited
+   */
+  coinRouter.post('/nekpay/verify-payment', appAuthMiddleware, async (req: any, res: Response) => {
+    try {
+      const orderId = req.body.orderId || req.body.mchOrderNo || req.body.mch_order_no || req.body.order_id;
+      const packageId = req.body.packageId || req.body.package_id;
+      const audience = req.body.audience;
+      if (!orderId) {
+        return ResponseWrapper.error(res, new Error('orderId is required'), 400);
+      }
+      const result = await coinService.verifyNekPayPayment(
+        req.user.id,
+        orderId,
+        packageId,
+        audience
+      );
+      return ResponseWrapper.success(res, result, result.message || 'Payment verified successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
+   * @swagger
+   * /app/coins/nekpay/callback:
+   *   post:
+   *     summary: Webhook Callback for NEKpay Payment Notification (expects plain text "success")
+   *     tags: [Coins]
+   */
+  coinRouter.post('/nekpay/callback', async (req: Request, res: Response) => {
+    try {
+      const forwardedFor = req.headers['x-forwarded-for'];
+      const clientIp =
+        (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor?.split(',')[0]) ||
+        (req.headers['x-real-ip'] as string) ||
+        req.ip ||
+        req.socket?.remoteAddress ||
+        '';
+      const payload = req.body && Object.keys(req.body).length > 0 ? req.body : req.query;
+      await coinService.processNekPayCallback(payload as Record<string, any>, clientIp);
+      return res.status(200).type('text/plain').send('success');
+    } catch (error: any) {
+      return res.status(400).type('text/plain').send(error?.message || 'Signature Error');
+    }
+  });
+
+  /**
+   * NEKpay Frontend Return Page (page_url)
+   */
+  coinRouter.get('/nekpay/return', async (req: Request, res: Response) => {
+    const rawOrderId = (req.query.orderId || req.query.mchOrderNo || req.query.order_id || '').toString();
+    const safeOrderId = rawOrderId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>FiLive Payment Status</title>
+  <style>
+    body { margin: 0; padding: 24px; background: #FAFAFB; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; color: #111827; }
+    .card { background: #FFFFFF; padding: 32px 24px; border-radius: 16px; box-shadow: 0 4px 24px rgba(0,0,0,0.06); text-align: center; max-width: 380px; width: 100%; }
+    .brand { font-size: 24px; font-weight: 800; color: #EF0083; margin-bottom: 16px; }
+    .title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+    .subtitle { font-size: 14px; color: #6B7280; line-height: 1.5; }
+    .order { margin-top: 14px; font-size: 12px; color: #4B5563; background: #F3F4F6; padding: 8px 12px; border-radius: 8px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">FiLive</div>
+    <div class="title">Payment Submitted</div>
+    <div class="subtitle">Please return to the FiLive app or website. Your coins will be credited automatically once payment is confirmed.</div>
+    ${safeOrderId ? `<div class="order">Order ID: ${safeOrderId}</div>` : ''}
+  </div>
+</body>
+</html>`;
+    res.setHeader('Content-Type', 'text/html');
+    return res.status(200).send(html);
+  });
 };

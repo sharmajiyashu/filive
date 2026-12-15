@@ -111,6 +111,21 @@ export class AppSettingService {
     payment_gateway_pandapay_trade_type: 'upi',
     payment_gateway_pandapay_notify_url: 'https://filiva-node.creatamax.in/v1/api/app/coins/pandapay/callback',
 
+    // Payment Gateway Settings (NEKpay)
+    payment_gateway_nekpay_enabled: true,
+    payment_gateway_nekpay_mode: process.env.NEKPAY_MODE || 'test',
+    payment_gateway_nekpay_gateway_url: process.env.NEKPAY_GATEWAY_URL || 'https://api.nekpayment.com',
+    payment_gateway_nekpay_merchant_id: process.env.NEKPAY_MCH_ID || '999100111',
+    payment_gateway_nekpay_secret_key: process.env.NEKPAY_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07',
+    payment_gateway_nekpay_pay_type: process.env.NEKPAY_PAY_TYPE || '151',
+    payment_gateway_nekpay_test_merchant_id: process.env.NEKPAY_TEST_MCH_ID || '999100111',
+    payment_gateway_nekpay_test_secret_key: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07',
+    payment_gateway_nekpay_test_pay_type: process.env.NEKPAY_TEST_PAY_TYPE || '151',
+    payment_gateway_nekpay_notify_url: process.env.NEKPAY_NOTIFY_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/callback',
+    payment_gateway_nekpay_page_url: process.env.NEKPAY_PAGE_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/return',
+    payment_gateway_nekpay_callback_ip: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232',
+    payment_gateway_nekpay_verify_callback_ip: false,
+
     // Payment Gateway Settings (Razorpay)
     payment_gateway_razorpay_enabled: true,
     payment_gateway_razorpay_mode: process.env.RAZORPAY_MODE || 'production',

@@ -1557,6 +1557,7 @@ export class CoinSellerService {
       razorpay: 'payment_gateway_razorpay_enabled',
       cashfree: 'payment_gateway_cashfree_enabled',
       pandapay: 'payment_gateway_pandapay_enabled',
+      nekpay: 'payment_gateway_nekpay_enabled',
       googleplay: 'payment_gateway_googleplay_enabled',
       applepay: 'payment_gateway_applepay_enabled',
     };
@@ -1616,6 +1617,7 @@ export class CoinSellerService {
       if (!exists('bank')) gatewayList.push({ key: 'bank', gateway: 'bank', name: 'Bank Account', displayName: 'Bank Transfer (IMPS / NEFT)', type: 'bank', countries: ['IN', 'ALL'] });
       if (!exists('razorpay')) gatewayList.push({ key: 'razorpay', gateway: 'razorpay', name: 'Razorpay', displayName: 'Razorpay Gateway', type: 'gateway', countries: ['IN'] });
       if (!exists('cashfree')) gatewayList.push({ key: 'cashfree', gateway: 'cashfree', name: 'Cashfree', displayName: 'Cashfree Gateway', type: 'gateway', countries: ['IN'] });
+      if (!exists('nekpay')) gatewayList.push({ key: 'nekpay', gateway: 'nekpay', name: 'NEKpay', displayName: 'NEKpay Gateway', type: 'gateway', countries: ['IN'] });
     }
 
     return gatewayList;

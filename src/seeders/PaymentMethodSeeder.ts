@@ -23,6 +23,13 @@ const DEFAULT_METHODS = [
     targetAudience: 'all' as const,
     isActive: false,
   },
+  {
+    gateway: 'nekpay' as const,
+    displayName: 'NEKpay',
+    countries: ['IN'],
+    targetAudience: 'all' as const,
+    isActive: true,
+  },
 ];
 
 export async function seedPaymentMethods() {

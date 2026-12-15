@@ -34,6 +34,15 @@ const DEFAULT_METHODS = [
     showInWeb: false,
   },
   {
+    gateway: 'nekpay' as const,
+    displayName: 'NEKpay',
+    countries: ['IN'],
+    targetAudience: 'all' as const,
+    isActive: true,
+    showInApp: true,
+    showInWeb: true,
+  },
+  {
     gateway: 'googleplay' as const,
     displayName: 'Google Play (Android In-App)',
     countries: ['ALL', '*'],
@@ -87,9 +96,9 @@ export class PaymentMethodService {
       showInWeb?: boolean | string;
     }
   ) {
-    const allowed: PaymentGatewayKey[] = ['razorpay', 'cashfree', 'pandapay', 'googleplay', 'applepay'];
+    const allowed: PaymentGatewayKey[] = ['razorpay', 'cashfree', 'pandapay', 'nekpay', 'googleplay', 'applepay'];
     if (!allowed.includes(gateway as PaymentGatewayKey)) {
-      throw new Error('Invalid payment gateway. Allowed: razorpay, cashfree, pandapay, googleplay, applepay');
+      throw new Error('Invalid payment gateway. Allowed: razorpay, cashfree, pandapay, nekpay, googleplay, applepay');
     }
 
     AppLogger.info(`[PaymentMethodService: updatePaymentMethod] Updating ${gateway}`);
@@ -165,6 +174,8 @@ export class PaymentMethodService {
           ? 'Razorpay'
           : gateway === 'cashfree'
           ? 'Cashfree Payments'
+          : gateway === 'nekpay'
+          ? 'NEKpay'
           : 'PandaPay';
       await method.save();
     }

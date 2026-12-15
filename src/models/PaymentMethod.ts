@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type PaymentGatewayKey = 'razorpay' | 'cashfree' | 'pandapay' | 'googleplay' | 'applepay';
+export type PaymentGatewayKey = 'razorpay' | 'cashfree' | 'pandapay' | 'nekpay' | 'googleplay' | 'applepay';
 export type PaymentTargetAudience = 'all' | 'user' | 'seller';
 
 export interface IPaymentMethod extends Document {
@@ -19,7 +19,7 @@ const PaymentMethodSchema: Schema = new Schema(
   {
     gateway: {
       type: String,
-      enum: ['razorpay', 'cashfree', 'pandapay', 'googleplay', 'applepay'],
+      enum: ['razorpay', 'cashfree', 'pandapay', 'nekpay', 'googleplay', 'applepay'],
       required: true,
       unique: true,
     },

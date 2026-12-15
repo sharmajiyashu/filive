@@ -1095,9 +1095,15 @@ export class UserService {
     return this.buildRestrictionResult(user, 'none', notified);
   }
 
-  public async adjustUserCoins(userId: string, amount: number, description?: string) {
+  public async adjustUserCoins(
+    userId: string,
+    amount: number,
+    description?: string,
+    options?: { isBonus?: boolean; type?: 'recharge' | 'recharge_bonus' | 'other' }
+  ) {
     const user = await User.findById(userId);
     if (!user) throw new Error('USER_NOT_FOUND');
+    if (amount === 0) return user;
 
     const currentCoins = user.coins || 0;
     const newCoins = currentCoins + amount;
@@ -1106,15 +1112,33 @@ export class UserService {
     }
 
     user.coins = newCoins;
+    // Only positive recharges/bonuses advance Wealth Level; deductions never reduce or count toward wealthCoins.
+    if (amount > 0) {
+      user.wealthCoins = Math.max(0, user.wealthCoins || 0) + amount;
+    }
     await user.save();
+
+    const isBonus =
+      amount > 0 &&
+      Boolean(options?.isBonus || options?.type === 'recharge_bonus' || (description && /bonus/i.test(description)));
+    const historyType =
+      amount > 0
+        ? (options?.type === 'recharge_bonus' || isBonus ? 'recharge_bonus' : 'recharge')
+        : 'other';
 
     await CoinHistory.create({
       userId: user._id,
       amount: amount,
-      type: amount >= 0 ? 'recharge' : 'other',
+      ...(amount > 0 ? { baseCoins: isBonus ? 0 : amount, bonusCoins: isBonus ? amount : 0 } : {}),
+      type: historyType,
       wallet: 'coins',
+      status: 'completed',
       paymentGateway: 'Admin',
-      description: description || (amount >= 0 ? 'Coins Added by Admin' : 'Coins Deducted by Admin'),
+      description:
+        description ||
+        (amount > 0
+          ? (isBonus ? 'Bonus Coins Added by Admin' : 'Coins Added by Admin')
+          : 'Coins Deducted by Admin'),
     });
 
     if (amount > 0) {

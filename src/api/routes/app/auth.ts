@@ -9,6 +9,7 @@ import { UserService } from '../../../services/app/UserService';
 import User from '../../../models/User';
 import { countryCodeFromIpHeaders } from '../../../utils/phoneCountry';
 import { normalizeCoinSellerFlags } from '../../../utils/activeStorePopulate';
+import { attachUserCountryAndAge } from '../../../utils/userLookup';
 
 export default (router: Router) => {
     const authService = Container.get(AuthenticationService);
@@ -552,7 +553,7 @@ export default (router: Router) => {
                 if (!user) {
                     return ResponseWrapper.error(res, 'User not found', 404);
                 }
-                const userObj = normalizeCoinSellerFlags(user.toObject ? user.toObject() : { ...user });
+                const userObj = await attachUserCountryAndAge(normalizeCoinSellerFlags(user.toObject ? user.toObject() : { ...user }));
                 return ResponseWrapper.success(res, userObj, 'Current user profile fetched successfully');
             } catch (error: any) {
                 return ResponseWrapper.error(res, error);
