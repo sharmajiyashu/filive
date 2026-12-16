@@ -319,6 +319,7 @@ export default (router: Router) => {
         parseBoolSetting('payment_gateway_cashfree_enabled');
         parseBoolSetting('payment_gateway_razorpay_enabled');
         parseBoolSetting('payment_gateway_googleplay_enabled');
+        parseBoolSetting('payment_gateway_googleplay_strict_verify');
         parseBoolSetting('payment_gateway_applepay_enabled');
 
         const result = await appSettingService.updateSettings(payload);

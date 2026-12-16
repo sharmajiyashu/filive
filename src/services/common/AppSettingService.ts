@@ -174,6 +174,13 @@ export class AppSettingService {
     agora_call_video_bitrate: 0,
     agora_call_video_min_bitrate: -1,
     agora_call_degradation_preference: 'maintain_quality', // 'maintain_quality' | 'maintain_framerate' | 'maintain_balanced'
+
+    // Google Play In-App Billing Settings
+    payment_gateway_googleplay_enabled: true,
+    payment_gateway_googleplay_package_name: process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.app.filive',
+    payment_gateway_googleplay_license_key: '',
+    payment_gateway_googleplay_service_account_json: process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '',
+    payment_gateway_googleplay_strict_verify: true,
   };
 
   async getSettings() {

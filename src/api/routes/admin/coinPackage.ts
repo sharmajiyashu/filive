@@ -173,6 +173,17 @@ export default (router: Router) => {
             { description: /nekpay/i },
             { transactionId: /^NEK_/i },
           ];
+        } else if (gwLower === 'googleplay') {
+          query.$or = [
+            { paymentGateway: /googleplay|google play/i },
+            { description: /google play/i },
+            { transactionId: /^GPA\./i },
+          ];
+        } else if (gwLower === 'applepay') {
+          query.$or = [
+            { paymentGateway: /applepay|apple pay/i },
+            { description: /apple pay/i },
+          ];
         } else {
           const escapedGw = gateway.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           query.paymentGateway = new RegExp(escapedGw, 'i');

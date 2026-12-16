@@ -156,8 +156,10 @@ export async function seedSettings() {
       { key: 'facebook_client_token', value: process.env.FACEBOOK_CLIENT_TOKEN || 'e3f14dd6a8a2ec550854108adba7e008', description: 'Facebook Client Token' },
       // Google Play In-App Gateway Seed
       { key: 'payment_gateway_googleplay_enabled', value: true, description: 'Google Play IAP gateway toggle status' },
-      { key: 'payment_gateway_googleplay_package_name', value: 'com.filive.app', description: 'Google Play App Package Name' },
+      { key: 'payment_gateway_googleplay_package_name', value: process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.app.filive', description: 'Google Play App Package Name' },
       { key: 'payment_gateway_googleplay_license_key', value: '', description: 'Google Play Public License Key' },
+      { key: 'payment_gateway_googleplay_service_account_json', value: process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '', description: 'Google Play Developer API Service Account JSON' },
+      { key: 'payment_gateway_googleplay_strict_verify', value: true, description: 'Strictly verify Google Play purchase tokens via Android Publisher API v3' },
 
       // Apple Pay / Store In-App Gateway Seed
       { key: 'payment_gateway_applepay_enabled', value: true, description: 'Apple Pay IAP gateway toggle status' },

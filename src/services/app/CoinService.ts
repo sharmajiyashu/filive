@@ -4,6 +4,9 @@ import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import qs from 'querystring';
 import axios from 'axios';
+import fs from 'fs';
+import path from 'path';
+import { GoogleAuth } from 'google-auth-library';
 import config from '../../config';
 import CoinPackage, { ICoinPackage } from '../../models/CoinPackage';
 import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../models/CoinHistory';
@@ -1346,8 +1349,53 @@ export class CoinService {
     return null;
   }
 
+  private async getGooglePlayCredentials(): Promise<{
+    packageName: string;
+    serviceAccount: Record<string, any> | null;
+    strictVerify: boolean;
+  }> {
+    const dbPkgName = String(
+      (await this.appSettingService.getSettingValue('payment_gateway_googleplay_package_name')) || ''
+    ).trim();
+    const packageName =
+      dbPkgName && dbPkgName !== 'com.filive.app'
+        ? dbPkgName
+        : process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.app.filive';
+
+    const dbStrict = await this.appSettingService.getSettingValue('payment_gateway_googleplay_strict_verify');
+    const strictVerify =
+      dbStrict === undefined || dbStrict === null
+        ? true
+        : dbStrict === true || dbStrict === 'true' || dbStrict === '1' || dbStrict === 1;
+
+    const dbJson = await this.appSettingService.getSettingValue('payment_gateway_googleplay_service_account_json');
+    const rawJsonOrPath =
+      (typeof dbJson === 'string' ? dbJson.trim() : dbJson) ||
+      process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() ||
+      '';
+    const envPath = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_PATH?.trim() || '';
+
+    let serviceAccount: Record<string, any> | null = null;
+    try {
+      if (rawJsonOrPath && typeof rawJsonOrPath === 'object') {
+        serviceAccount = rawJsonOrPath as Record<string, any>;
+      } else if (typeof rawJsonOrPath === 'string' && rawJsonOrPath.startsWith('{')) {
+        serviceAccount = JSON.parse(rawJsonOrPath);
+      } else if (envPath) {
+        const resolved = path.isAbsolute(envPath) ? envPath : path.join(process.cwd(), envPath);
+        if (fs.existsSync(resolved)) {
+          serviceAccount = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+        }
+      }
+    } catch (e: any) {
+      throw new Error(`Invalid Google Play Service Account JSON configuration: ${e?.message || 'parse error'}`);
+    }
+
+    return { packageName, serviceAccount, strictVerify };
+  }
+
   /**
-   * Verify Google Play In-App Purchase and credit coins
+   * Verify Google Play In-App Purchase via Android Publisher API v3 and credit coins
    */
   async verifyGooglePlayPurchase(
     userId: string,
@@ -1357,26 +1405,157 @@ export class CoinService {
     productId?: string,
     audienceRaw?: string
   ) {
-    const txId = (orderId || purchaseToken || `gplay_${Date.now()}`).trim();
+    const cleanToken = String(purchaseToken || '').trim();
+    const cleanOrderId = String(orderId || '').trim();
+    const cleanProductId = String(productId || '').trim();
 
-    const existing = await CoinHistory.findOne({ transactionId: txId });
-    if (existing) {
-      throw new Error('This Google Play purchase has already been processed');
+    if (!cleanToken || cleanToken.startsWith('gplay_token_')) {
+      throw new Error('Valid Google Play purchaseToken is required');
     }
 
     let pkg = null;
     if (packageId && mongoose.Types.ObjectId.isValid(packageId)) {
       pkg = await CoinPackage.findById(packageId);
     }
-    if (!pkg && productId) {
-      pkg = await CoinPackage.findOne({ playStoreProductId: productId });
+    if (!pkg && cleanProductId) {
+      pkg = await CoinPackage.findOne({ playStoreProductId: cleanProductId });
     }
     if (!pkg) {
       throw new Error('Coin package not found for Google Play purchase');
     }
 
-    const audience = audienceRaw ? this.normalizeAudience(audienceRaw) : (pkg.targetAudience === 'seller' ? 'seller' : 'user');
-    await this.paymentMethodService.assertPackageAllowedForAudience(pkg.targetAudience, audience);
+    const { audience } = await this.prepareRechargeContext(
+      userId,
+      pkg._id.toString(),
+      'googleplay',
+      audienceRaw,
+      'app'
+    );
+
+    const dupConditions: any[] = [{ receipt: cleanToken }];
+    if (cleanOrderId) dupConditions.push({ transactionId: cleanOrderId });
+
+    const existing = await CoinHistory.findOne({
+      $or: dupConditions,
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+    if (existing) {
+      const existingUser = await User.findById(existing.userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Google Play purchase already processed',
+        transactionId: existing.transactionId,
+        orderId: existing.transactionId || cleanOrderId || cleanToken,
+        addedCoins: existing.amount,
+        baseCoins: existing.baseCoins ?? existing.amount,
+        bonusCoins: existing.bonusCoins ?? 0,
+        wallet: existing.wallet || 'coins',
+        currentCoins: existingUser?.coins || 0,
+        currentCoinSellerCoins: existingUser?.coinSellerCoins || 0,
+      };
+    }
+
+    const { packageName, serviceAccount, strictVerify } = await this.getGooglePlayCredentials();
+    const resolvedProductId = cleanProductId || String(pkg.playStoreProductId || '').trim();
+
+    let verifiedOrderId = cleanOrderId || cleanToken;
+    if (serviceAccount) {
+      if (!resolvedProductId) {
+        throw new Error('Coin package does not have a Google Play Product ID (playStoreProductId) configured');
+      }
+      const auth = new GoogleAuth({
+        credentials: serviceAccount,
+        scopes: ['https://www.googleapis.com/auth/androidpublisher'],
+      });
+      const authClient = await auth.getClient();
+      const tokenRes = await authClient.getAccessToken();
+      const accessToken = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token;
+      if (!accessToken) {
+        throw new Error('Failed to authenticate with Google Play Developer API');
+      }
+
+      const apiUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(
+        packageName
+      )}/purchases/products/${encodeURIComponent(resolvedProductId)}/tokens/${encodeURIComponent(cleanToken)}`;
+
+      let playData: any;
+      try {
+        const res = await axios.get(apiUrl, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          timeout: 15000,
+        });
+        playData = res.data;
+      } catch (err: any) {
+        const apiMsg =
+          err?.response?.data?.error?.message ||
+          err?.message ||
+          'Google Play purchase verification request failed';
+        throw new Error(`Google Play verification failed: ${apiMsg}`);
+      }
+
+      // purchaseState: 0 = Purchased, 1 = Canceled, 2 = Pending
+      const purchaseState = Number(playData?.purchaseState ?? -1);
+      if (purchaseState === 1) {
+        throw new Error('This Google Play purchase was canceled');
+      }
+      if (purchaseState === 2) {
+        throw new Error('Google Play payment is still pending confirmation');
+      }
+      if (purchaseState !== 0) {
+        throw new Error(`Unexpected Google Play purchaseState: ${purchaseState}`);
+      }
+
+      if (playData?.orderId) {
+        verifiedOrderId = String(playData.orderId).trim();
+      }
+
+      // Ensure Play purchase is consumed so repeatable coin packs can be purchased again
+      if (Number(playData?.consumptionState ?? 0) === 0) {
+        try {
+          await axios.post(
+            `${apiUrl}:consume`,
+            {},
+            {
+              headers: { Authorization: `Bearer ${accessToken}` },
+              timeout: 10000,
+            }
+          );
+        } catch (consumeErr: any) {
+          AppLogger.warn(
+            `[CoinService: verifyGooglePlayPurchase] Non-fatal consume warning: ${consumeErr?.response?.data?.error?.message || consumeErr?.message}`
+          );
+        }
+      }
+    } else if (strictVerify) {
+      throw new Error(
+        'Google Play Service Account JSON is not configured on server. Add it in Admin Panel > Payment Gateways > Google Play.'
+      );
+    }
+
+    const txId = verifiedOrderId;
+    const postVerifyExisting = await CoinHistory.findOne({
+      $or: [{ transactionId: txId }, { receipt: cleanToken }],
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+    if (postVerifyExisting) {
+      const existingUser = await User.findById(postVerifyExisting.userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Google Play purchase already processed',
+        transactionId: postVerifyExisting.transactionId,
+        orderId: postVerifyExisting.transactionId || txId,
+        addedCoins: postVerifyExisting.amount,
+        baseCoins: postVerifyExisting.baseCoins ?? postVerifyExisting.amount,
+        bonusCoins: postVerifyExisting.bonusCoins ?? 0,
+        wallet: postVerifyExisting.wallet || 'coins',
+        currentCoins: existingUser?.coins || 0,
+        currentCoinSellerCoins: existingUser?.coinSellerCoins || 0,
+      };
+    }
 
     const { credit, historyRecord } = await runInTransaction(async (session) => {
       const sessionOpt = session ? { session } : {};
@@ -1398,6 +1577,7 @@ export class CoinService {
               ? `Recharged with ${pkg.name} + ${creditRes.bonusCoins} Bonus ($${pkg.price} USD) via Google Play In-App Purchase (${audience})`
               : `Recharged with ${pkg.name} ($${pkg.price} USD) via Google Play In-App Purchase (${audience})`,
             transactionId: txId,
+            receipt: cleanToken,
             originalUsdPrice: Number(pkg.price),
             chargedCurrency: 'USD',
             chargedAmount: Number(pkg.price),
