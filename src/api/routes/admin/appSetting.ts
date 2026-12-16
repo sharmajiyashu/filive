@@ -306,6 +306,20 @@ export default (router: Router) => {
         parseArraySetting('height_options');
         parseArraySetting('weight_options');
         parseArraySetting('cashout_allowed_days');
+        parseArraySetting('payment_gateway_nekpay_country_configs');
+
+        const parseBoolSetting = (key: string) => {
+          if (payload[key] !== undefined && typeof payload[key] === 'string') {
+            const v = payload[key].trim().toLowerCase();
+            payload[key] = v === 'true' || v === '1';
+          }
+        };
+        parseBoolSetting('payment_gateway_nekpay_enabled');
+        parseBoolSetting('payment_gateway_nekpay_verify_callback_ip');
+        parseBoolSetting('payment_gateway_cashfree_enabled');
+        parseBoolSetting('payment_gateway_razorpay_enabled');
+        parseBoolSetting('payment_gateway_googleplay_enabled');
+        parseBoolSetting('payment_gateway_applepay_enabled');
 
         const result = await appSettingService.updateSettings(payload);
         return ResponseWrapper.success(res, result, 'Settings updated successfully');

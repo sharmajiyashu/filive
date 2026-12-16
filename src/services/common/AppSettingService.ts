@@ -101,7 +101,7 @@ export class AppSettingService {
     payment_gateway_cashfree_app_id: process.env.CASHFREE_APP_ID || '',
     payment_gateway_cashfree_secret_key: process.env.CASHFREE_SECRET_KEY || '',
     payment_gateway_cashfree_api_version: process.env.CASHFREE_API_VERSION || '2023-08-01',
-    payment_gateway_cashfree_notify_url: 'https://filiva-node.creatamax.in/v1/api/app/coins/cashfree/callback',
+    payment_gateway_cashfree_notify_url: 'https://filive.in/api/v1/api/app/coins/cashfree/callback',
 
     // Payment Gateway Settings (PandaPay)
     payment_gateway_pandapay_enabled: false,
@@ -109,7 +109,7 @@ export class AppSettingService {
     payment_gateway_pandapay_merchant_id: 'm_6ae9d055c1172ea450cd1507',
     payment_gateway_pandapay_secret_key: 'sk_3235a3fe02192c28a4fb9c5bfdc75dd0bb9a26c2b02a16e4113038f9da5f7913',
     payment_gateway_pandapay_trade_type: 'upi',
-    payment_gateway_pandapay_notify_url: 'https://filiva-node.creatamax.in/v1/api/app/coins/pandapay/callback',
+    payment_gateway_pandapay_notify_url: 'https://filive.in/api/v1/api/app/coins/pandapay/callback',
 
     // Payment Gateway Settings (NEKpay)
     payment_gateway_nekpay_enabled: true,
@@ -121,10 +121,11 @@ export class AppSettingService {
     payment_gateway_nekpay_test_merchant_id: process.env.NEKPAY_TEST_MCH_ID || '999100111',
     payment_gateway_nekpay_test_secret_key: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07',
     payment_gateway_nekpay_test_pay_type: process.env.NEKPAY_TEST_PAY_TYPE || '151',
-    payment_gateway_nekpay_notify_url: process.env.NEKPAY_NOTIFY_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/callback',
-    payment_gateway_nekpay_page_url: process.env.NEKPAY_PAGE_URL || 'https://filiva-node.creatamax.in/v1/api/app/coins/nekpay/return',
+    payment_gateway_nekpay_notify_url: process.env.NEKPAY_NOTIFY_URL || 'https://filive.in/api/v1/api/app/coins/nekpay/callback',
+    payment_gateway_nekpay_page_url: process.env.NEKPAY_PAGE_URL || 'https://filive.in/api/v1/api/app/coins/nekpay/return',
     payment_gateway_nekpay_callback_ip: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232',
     payment_gateway_nekpay_verify_callback_ip: false,
+    payment_gateway_nekpay_country_configs: [] as any[],
 
     // Payment Gateway Settings (Razorpay)
     payment_gateway_razorpay_enabled: true,

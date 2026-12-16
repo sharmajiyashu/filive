@@ -7,7 +7,7 @@ import { sendOtpSchema, verifyOtpSchema, userRegisterSchema, userLoginSchema, go
 import { appAuthMiddleware } from '../../middleware/appAuthMiddleware';
 import { UserService } from '../../../services/app/UserService';
 import User from '../../../models/User';
-import { countryCodeFromIpHeaders } from '../../../utils/phoneCountry';
+import { countryCodeFromIpHeaders, resolveIpCountryFromRequest } from '../../../utils/phoneCountry';
 import { normalizeCoinSellerFlags } from '../../../utils/activeStorePopulate';
 import { attachUserCountryAndAge } from '../../../utils/userLookup';
 
@@ -285,6 +285,7 @@ export default (router: Router) => {
             try {
                 const { idToken, accessToken, email, name, googleId, photoUrl, countryId, countryCode, referredBy, extension } = req.body;
                 const { deviceId, deviceModel } = getDeviceSignals(req);
+                const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
                 const result = await authService.googleAuth({
                     idToken,
                     accessToken,
@@ -296,7 +297,7 @@ export default (router: Router) => {
                     countryCode,
                     referredBy,
                     extension,
-                    ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                    ipCountry,
                     deviceId,
                     deviceModel,
                 });
@@ -345,6 +346,7 @@ export default (router: Router) => {
             try {
                 const { accessToken, email, name, facebookId, photoUrl, countryId, countryCode, referredBy, extension } = req.body;
                 const { deviceId, deviceModel } = getDeviceSignals(req);
+                const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
                 const result = await authService.facebookAuth({
                     accessToken,
                     email,
@@ -355,7 +357,7 @@ export default (router: Router) => {
                     countryCode,
                     referredBy,
                     extension,
-                    ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                    ipCountry,
                     deviceId,
                     deviceModel,
                 });
@@ -412,7 +414,7 @@ export default (router: Router) => {
             const countryCode = req.body.countryCode;
             const referredBy = req.body.referredBy || req.body.referralCode;
             const extension = req.body.extension;
-            const ipCountry = countryCodeFromIpHeaders(req.headers) || undefined;
+            const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
             const { deviceId, deviceModel } = getDeviceSignals(req);
 
             if (provider === 'google') {
@@ -484,6 +486,7 @@ export default (router: Router) => {
         try {
             const { identityToken, idToken, authorizationCode, accessToken, email, name, appleId, photoUrl, countryId, countryCode, referredBy, extension } = req.body;
             const { deviceId, deviceModel } = getDeviceSignals(req);
+            const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
             const result = await authService.appleAuth({
                 identityToken: identityToken || idToken,
                 authorizationCode: authorizationCode || accessToken,
@@ -495,7 +498,7 @@ export default (router: Router) => {
                 countryCode,
                 referredBy,
                 extension,
-                ipCountry: countryCodeFromIpHeaders(req.headers) || undefined,
+                ipCountry,
                 deviceId,
                 deviceModel,
             });

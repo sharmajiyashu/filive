@@ -340,6 +340,9 @@ export default (router: Router) => {
       const packageId = req.body.packageId || req.body.package_id || req.body.id;
       const payType = req.body.payType || req.body.pay_type;
       const pageUrl = req.body.pageUrl || req.body.page_url;
+      const countryCode = (req.body.countryCode || req.body.country_code || req.headers['x-country-code']) as
+        | string
+        | undefined;
       if (!userId || !packageId) {
         return ResponseWrapper.error(res, new Error('userId and packageId are required'), 400);
       }
@@ -353,7 +356,7 @@ export default (router: Router) => {
         packageId,
         'website',
         'web',
-        { payType, pageUrl }
+        { payType, pageUrl, countryCode }
       );
       return ResponseWrapper.success(res, result, 'NEKpay order created successfully');
     } catch (error: any) {

@@ -615,7 +615,8 @@ export class CoinService {
     packageId: string,
     gateway: PaymentGatewayKey,
     audienceRaw?: string,
-    platform: 'app' | 'web' = 'app'
+    platform: 'app' | 'web' = 'app',
+    countryCodeOverride?: string
   ) {
     const pkg = await CoinPackage.findById(packageId);
     if (!pkg) throw new Error('Coin package not found');
@@ -647,7 +648,8 @@ export class CoinService {
       userId,
       gateway,
       audience,
-      platform
+      platform,
+      countryCodeOverride
     );
 
     return { audience, pkg };
@@ -1673,7 +1675,10 @@ export class CoinService {
     const appId = await this.appSettingService.getSettingValue('payment_gateway_pandapay_merchant_id') || 'm_6ae9d055c1172ea450cd1507';
     const key = await this.appSettingService.getSettingValue('payment_gateway_pandapay_secret_key') || 'sk_3235a3fe02192c28a4fb9c5bfdc75dd0bb9a26c2b02a16e4113038f9da5f7913';
     const tradeType = await this.appSettingService.getSettingValue('payment_gateway_pandapay_trade_type') || 'upi';
-    const notifyUrl = await this.appSettingService.getSettingValue('payment_gateway_pandapay_notify_url') || 'https://filiva-node.creatamax.in/v1/api/app/coins/pandapay/callback';
+    const notifyUrl = this.normalizePublicBackendUrl(
+      await this.appSettingService.getSettingValue('payment_gateway_pandapay_notify_url'),
+      '/v1/api/app/coins/pandapay/callback'
+    );
 
     const user = await User.findById(userId);
     if (!user) throw new Error('User not found');
@@ -1822,9 +1827,10 @@ export class CoinService {
       (await this.appSettingService.getSettingValue('payment_gateway_cashfree_api_version')) ||
       config.cashfree.apiVersion ||
       '2023-08-01';
-    const notifyUrl =
-      (await this.appSettingService.getSettingValue('payment_gateway_cashfree_notify_url')) ||
-      'https://filiva-node.creatamax.in/v1/api/app/coins/cashfree/callback';
+    const notifyUrl = this.normalizePublicBackendUrl(
+      await this.appSettingService.getSettingValue('payment_gateway_cashfree_notify_url'),
+      '/v1/api/app/coins/cashfree/callback'
+    );
 
     const baseUrl =
       String(mode).toLowerCase() === 'sandbox'
@@ -1921,7 +1927,7 @@ export class CoinService {
         orderId: data.order_id || orderId,
         cfOrderId: data.cf_order_id,
         paymentSessionId: data.payment_session_id,
-        checkoutUrl: `https://filiva-node.creatamax.in/v1/api/app/coins/cashfree/checkout?session_id=${data.payment_session_id}&order_id=${data.order_id || orderId}&env=${String(mode).toLowerCase()}`,
+        checkoutUrl: `${this.getPublicBackendBaseUrl()}/v1/api/app/coins/cashfree/checkout?session_id=${data.payment_session_id}&order_id=${data.order_id || orderId}&env=${String(mode).toLowerCase()}`,
         orderAmount: data.order_amount || orderAmount,
         orderCurrency: data.order_currency || 'INR',
         environment: String(mode).toUpperCase() === 'SANDBOX' ? 'SANDBOX' : 'PRODUCTION',
@@ -2230,7 +2236,23 @@ export class CoinService {
     return `${zoned.getFullYear()}-${pad(zoned.getMonth() + 1)}-${pad(zoned.getDate())} ${pad(zoned.getHours())}:${pad(zoned.getMinutes())}:${pad(zoned.getSeconds())}`;
   }
 
-  private async getNekPayConfig() {
+  private getPublicBackendBaseUrl(): string {
+    return (process.env.APP_URL || 'https://filive.in/api').trim().replace(/\/+$/, '');
+  }
+
+  private normalizePublicBackendUrl(rawUrl: any, fallbackPath: string): string {
+    const base = this.getPublicBackendBaseUrl();
+    const cleaned = String(rawUrl || '').trim();
+    if (!cleaned) {
+      return `${base}${fallbackPath}`;
+    }
+    if (/filiva-node\.creatamax\.in/i.test(cleaned)) {
+      return cleaned.replace(/^https?:\/\/filiva-node\.creatamax\.in/i, base);
+    }
+    return cleaned;
+  }
+
+  private async getNekPayConfig(countryCode?: string) {
     const dbGatewayUrl = await this.appSettingService.getSettingValue('payment_gateway_nekpay_gateway_url');
     const dbMode = await this.appSettingService.getSettingValue('payment_gateway_nekpay_mode');
     const dbMchId = await this.appSettingService.getSettingValue('payment_gateway_nekpay_merchant_id');
@@ -2243,8 +2265,26 @@ export class CoinService {
     const dbPageUrl = await this.appSettingService.getSettingValue('payment_gateway_nekpay_page_url');
     const dbCallbackIp = await this.appSettingService.getSettingValue('payment_gateway_nekpay_callback_ip');
     const dbVerifyCallbackIp = await this.appSettingService.getSettingValue('payment_gateway_nekpay_verify_callback_ip');
+    const dbCountryConfigs = await this.appSettingService.getSettingValue('payment_gateway_nekpay_country_configs');
 
-    const gatewayUrl = String(
+    const countryConfigs: Array<{
+      countryCode: string;
+      payType?: string;
+      currencyCode?: string;
+      mchId?: string;
+      secretKey?: string;
+      gatewayUrl?: string;
+      enabled?: boolean;
+    }> = Array.isArray(dbCountryConfigs) ? dbCountryConfigs : [];
+
+    const normalizedCountry = String(countryCode || '').trim().toUpperCase();
+    const countryConfig = normalizedCountry
+      ? countryConfigs.find(
+          (entry) => String(entry?.countryCode || '').trim().toUpperCase() === normalizedCountry
+        )
+      : undefined;
+
+    const baseGatewayUrl = String(
       dbGatewayUrl || config.nekpay.gatewayUrl || 'https://api.nekpayment.com'
     )
       .trim()
@@ -2262,17 +2302,32 @@ export class CoinService {
     const prodSecretKey = String(dbSecretKey || config.nekpay.secretKey || '').trim();
     const prodPayType = String(dbPayType || config.nekpay.payType || '').trim();
 
-    const mchId = isTestMode ? testMchId : prodMchId || testMchId;
-    const secretKey = isTestMode ? testSecretKey : prodSecretKey || testSecretKey;
-    const payType = isTestMode ? testPayType : prodPayType || testPayType;
+    const overridePayType = String(countryConfig?.payType || '').trim();
+    const overrideMchId = String(countryConfig?.mchId || '').trim();
+    const overrideSecretKey = String(countryConfig?.secretKey || '').trim();
+    const overrideGatewayUrl = String(countryConfig?.gatewayUrl || '').trim().replace(/\/+$/, '');
+    const countryCurrencyCode = String(countryConfig?.currencyCode || '').trim().toUpperCase();
+    const hasCountryPayChannel = Boolean(countryConfig && (overridePayType || overrideMchId || countryCurrencyCode));
 
-    const appBaseUrl = (process.env.APP_URL || 'https://filiva-node.creatamax.in').replace(/\/+$/, '');
-    const notifyUrl = String(
-      dbNotifyUrl || config.nekpay.notifyUrl || `${appBaseUrl}/v1/api/app/coins/nekpay/callback`
-    ).trim();
-    const pageUrl = String(
-      dbPageUrl || config.nekpay.pageUrl || `${appBaseUrl}/v1/api/app/coins/nekpay/return`
-    ).trim();
+    const mchId = isTestMode
+      ? (overrideMchId && overridePayType ? overrideMchId : testMchId)
+      : overrideMchId || prodMchId || testMchId;
+    const secretKey = isTestMode
+      ? (overrideSecretKey && overridePayType ? overrideSecretKey : testSecretKey)
+      : overrideSecretKey || prodSecretKey || testSecretKey;
+    const payType = isTestMode
+      ? (overridePayType || testPayType)
+      : overridePayType || prodPayType || testPayType;
+    const gatewayUrl = overrideGatewayUrl || baseGatewayUrl;
+
+    const notifyUrl = this.normalizePublicBackendUrl(
+      dbNotifyUrl || config.nekpay.notifyUrl,
+      '/v1/api/app/coins/nekpay/callback'
+    );
+    const pageUrl = this.normalizePublicBackendUrl(
+      dbPageUrl || config.nekpay.pageUrl,
+      '/v1/api/app/coins/nekpay/return'
+    );
     const callbackIp = String(dbCallbackIp || config.nekpay.callbackIp || '18.138.7.232').trim();
     const verifyCallbackIp =
       dbVerifyCallbackIp === true ||
@@ -2282,6 +2337,7 @@ export class CoinService {
 
     return {
       gatewayUrl,
+      baseGatewayUrl,
       mode: isTestMode ? 'test' : 'production',
       isTestMode,
       mchId,
@@ -2295,6 +2351,41 @@ export class CoinService {
       pageUrl,
       callbackIp,
       verifyCallbackIp,
+      countryConfigs,
+      countryConfig,
+      countryEnabled: countryConfig ? countryConfig.enabled !== false : true,
+      countryCurrencyCode,
+      hasCountryPayChannel,
+    };
+  }
+
+  private resolveNekPayCredentialsForMerchant(
+    cfg: Awaited<ReturnType<CoinService['getNekPayConfig']>>,
+    preferredMchId?: string
+  ) {
+    const cleanMchId = String(preferredMchId || '').trim();
+    if (cleanMchId) {
+      if (cleanMchId === cfg.testMchId) {
+        return { mchId: cfg.testMchId, secretKey: cfg.testSecretKey, gatewayUrl: cfg.baseGatewayUrl };
+      }
+      if (cleanMchId === cfg.prodMchId && cfg.prodSecretKey) {
+        return { mchId: cfg.prodMchId, secretKey: cfg.prodSecretKey, gatewayUrl: cfg.baseGatewayUrl };
+      }
+      const matchedCountry = cfg.countryConfigs.find(
+        (c) => String(c?.mchId || '').trim() === cleanMchId && String(c?.secretKey || '').trim()
+      );
+      if (matchedCountry) {
+        return {
+          mchId: cleanMchId,
+          secretKey: String(matchedCountry.secretKey).trim(),
+          gatewayUrl: String(matchedCountry.gatewayUrl || cfg.baseGatewayUrl).trim().replace(/\/+$/, ''),
+        };
+      }
+    }
+    return {
+      mchId: cfg.isTestMode ? cfg.testMchId : cfg.mchId,
+      secretKey: cfg.isTestMode ? cfg.testSecretKey : cfg.secretKey,
+      gatewayUrl: cfg.gatewayUrl,
     };
   }
 
@@ -2308,21 +2399,16 @@ export class CoinService {
     packageId: string,
     audienceRaw?: string,
     platform: 'app' | 'web' = 'app',
-    overrides?: { payType?: string; pageUrl?: string }
+    overrides?: { payType?: string; pageUrl?: string; countryCode?: string }
   ) {
     const { audience, pkg } = await this.prepareRechargeContext(
       userId,
       packageId,
       'nekpay',
       audienceRaw,
-      platform
+      platform,
+      overrides?.countryCode
     );
-
-    const cfg = await this.getNekPayConfig();
-    const resolvedPayType = String(overrides?.payType || cfg.payType || '').trim();
-    if (!cfg.mchId || !cfg.secretKey || !resolvedPayType) {
-      throw new Error('NEKpay merchant credentials or pay_type are not configured on server');
-    }
 
     const user = await User.findById(userId);
     if (!user) throw new Error('User not found');
@@ -2332,6 +2418,7 @@ export class CoinService {
 
     const userMobile = ((user as any)?.mobile || (user as any)?.phoneNumber || '').toString();
     const countryIdentifier =
+      (overrides?.countryCode || '').toString().trim() ||
       user.countryId?.toString() ||
       (user.countryCode || '').toString() ||
       (user.country || '').toString() ||
@@ -2344,13 +2431,41 @@ export class CoinService {
       userCountry.exchangeRate
     );
 
-    const inrRate = exchangeService.getRate('INR');
-    const inrAmount = exchangeService.roundLocalPrice(usdPrice * inrRate, 'INR');
-    if (!Number.isFinite(inrAmount) || inrAmount <= 0) {
+    const cfg = await this.getNekPayConfig(userCountry.code);
+    if (cfg.countryEnabled === false) {
+      throw new Error(`NEKpay is currently disabled for ${userCountry.name || userCountry.code}`);
+    }
+
+    const resolvedPayType = String(overrides?.payType || cfg.payType || '').trim();
+    if (!cfg.mchId || !cfg.secretKey || !resolvedPayType) {
+      throw new Error('NEKpay merchant credentials or pay_type are not configured on server');
+    }
+
+    // Use country-specific currency when a country channel/currency is configured (e.g. PK -> PKR),
+    // otherwise charge in INR for shared India/test channels.
+    const shouldUseCountryCurrency = Boolean(
+      cfg.countryCurrencyCode || (!cfg.isTestMode && cfg.hasCountryPayChannel && userCountry.currencyCode)
+    );
+    const chargedCurrency = (cfg.countryCurrencyCode || (shouldUseCountryCurrency ? userCountry.currencyCode : 'INR'))
+      .trim()
+      .toUpperCase();
+    const chargedRate = exchangeService.getRate(chargedCurrency);
+    const chargedAmount = exchangeService.roundLocalPrice(usdPrice * chargedRate, chargedCurrency);
+    const chargedCurrencySymbol =
+      chargedCurrency === userCountry.currencyCode
+        ? userCountry.currencySymbol
+        : chargedCurrency === 'INR'
+        ? '₹'
+        : chargedCurrency === 'PKR'
+        ? 'Rs'
+        : chargedCurrency === 'USD'
+        ? '$'
+        : chargedCurrency;
+    if (!Number.isFinite(chargedAmount) || chargedAmount <= 0) {
       throw new Error('Coin package price must be greater than zero');
     }
 
-    const tradeAmount = Number.isInteger(inrAmount) ? String(inrAmount) : inrAmount.toFixed(2);
+    const tradeAmount = Number.isInteger(chargedAmount) ? String(chargedAmount) : chargedAmount.toFixed(2);
     const mchOrderNo = `NEK_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const orderDate = this.formatNekPayOrderDate(new Date());
     const goodsName = (`FiLive ${pkg.coins} Coins`.replace(/[^\w\s-]/g, '').trim() || 'FiLive Coins').slice(0, 50);
@@ -2420,11 +2535,11 @@ export class CoinService {
       payType: resolvedPayType,
       mode: cfg.mode,
       usdPrice,
-      exchangeRate: inrRate,
+      exchangeRate: chargedRate,
       localCurrency: userCountry.currencyCode,
       localAmount: localConverted.localPrice,
-      chargedCurrency: 'INR',
-      chargedAmount: inrAmount,
+      chargedCurrency,
+      chargedAmount,
       payUrl: data.payInfo,
       status: 'pending',
     });
@@ -2437,17 +2552,19 @@ export class CoinService {
       payUrl: data.payInfo,
       payInfo: data.payInfo,
       checkoutUrl: data.payInfo,
-      orderAmount: inrAmount,
-      orderCurrency: 'INR',
+      orderAmount: chargedAmount,
+      orderCurrency: chargedCurrency,
       usdAmount: usdPrice,
       originalUsdPrice: usdPrice,
       exchangeRate: localConverted.exchangeRate,
+      countryCode: userCountry.code,
       localCurrency: userCountry.currencyCode,
       localCurrencySymbol: userCountry.currencySymbol,
       localAmount: localConverted.localPrice,
-      inrAmount,
-      chargedCurrency: 'INR',
-      chargedAmount: inrAmount,
+      inrAmount: chargedCurrency === 'INR' ? chargedAmount : exchangeService.roundLocalPrice(usdPrice * exchangeService.getRate('INR'), 'INR'),
+      chargedCurrency,
+      chargedCurrencySymbol,
+      chargedAmount,
       environment: cfg.isTestMode ? 'TEST' : 'PRODUCTION',
       mode: cfg.mode,
       audience,
@@ -2470,11 +2587,10 @@ export class CoinService {
 
   async queryNekPayOrder(mchOrderNo: string, preferredMchId?: string) {
     const cfg = await this.getNekPayConfig();
-    const useTestCreds = preferredMchId
-      ? preferredMchId === cfg.testMchId
-      : cfg.isTestMode;
-    const mchId = useTestCreds ? cfg.testMchId : cfg.mchId;
-    const secretKey = useTestCreds ? cfg.testSecretKey : cfg.secretKey;
+    const { mchId, secretKey, gatewayUrl } = this.resolveNekPayCredentialsForMerchant(
+      cfg,
+      preferredMchId
+    );
 
     if (!mchId || !secretKey) {
       throw new Error('NEKpay credentials are not configured on server');
@@ -2489,7 +2605,7 @@ export class CoinService {
 
     let data: any;
     try {
-      const response = await axios.post(`${cfg.gatewayUrl}/query/order`, qs.stringify(params), {
+      const response = await axios.post(`${gatewayUrl}/query/order`, qs.stringify(params), {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         transformResponse: [(raw) => raw],
         timeout: 15000,
@@ -2610,9 +2726,11 @@ export class CoinService {
 
     const exchangeService = ExchangeRateService.getInstance();
     const usdPrice = orderDoc?.usdPrice ?? Number(pkg.price);
-    const inrRate = orderDoc?.exchangeRate ?? exchangeService.getRate('INR');
-    const expectedInr = orderDoc?.chargedAmount ?? exchangeService.roundLocalPrice(usdPrice * inrRate, 'INR');
-    const resolvedChargedAmount = paidAmount && Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : expectedInr;
+    const expectedCurrency = (orderDoc?.chargedCurrency || 'INR').trim().toUpperCase();
+    const chargedRate = orderDoc?.exchangeRate ?? exchangeService.getRate(expectedCurrency);
+    const expectedCharged =
+      orderDoc?.chargedAmount ?? exchangeService.roundLocalPrice(usdPrice * chargedRate, expectedCurrency);
+    const resolvedChargedAmount = paidAmount && Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : expectedCharged;
 
     if (
       paidAmount &&
@@ -2621,7 +2739,7 @@ export class CoinService {
       paidAmount + 1 < orderDoc.chargedAmount
     ) {
       throw new Error(
-        `Paid amount (${paidAmount} INR) is less than expected order amount (${orderDoc.chargedAmount} INR)`
+        `Paid amount (${paidAmount} ${expectedCurrency}) is less than expected order amount (${orderDoc.chargedAmount} ${expectedCurrency})`
       );
     }
 
@@ -2688,10 +2806,10 @@ export class CoinService {
             transactionId: mchOrderNo,
             receipt: resolvedReceipt,
             originalUsdPrice: usdPrice,
-            localCurrency: orderDoc?.localCurrency || 'INR',
+            localCurrency: orderDoc?.localCurrency || expectedCurrency,
             localAmount: orderDoc?.localAmount ?? resolvedChargedAmount,
-            exchangeRate: inrRate,
-            chargedCurrency: 'INR',
+            exchangeRate: chargedRate,
+            chargedCurrency: expectedCurrency,
             chargedAmount: resolvedChargedAmount,
           },
         ],
@@ -2875,14 +2993,9 @@ export class CoinService {
       throw new Error('Invalid NEKpay callback payload');
     }
 
-    // Select matching secret key based on incoming mchId (supports test account callbacks seamlessly)
+    // Select matching secret key based on incoming mchId (supports test and multi-country merchant accounts seamlessly)
     const incomingMchId = String(payload.mchId || '').trim();
-    const verifyKey =
-      incomingMchId && incomingMchId === cfg.testMchId
-        ? cfg.testSecretKey
-        : incomingMchId && incomingMchId === cfg.prodMchId && cfg.prodSecretKey
-        ? cfg.prodSecretKey
-        : cfg.secretKey;
+    const { secretKey: verifyKey } = this.resolveNekPayCredentialsForMerchant(cfg, incomingMchId);
 
     if (!this.verifyNekPayMd5Sign(payload, verifyKey, payload.sign)) {
       throw new Error('Invalid signature from NEKpay webhook');

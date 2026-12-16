@@ -1,3 +1,4 @@
+import axios from 'axios';
 import mongoose from 'mongoose';
 import Country from '../models/Country';
 
@@ -128,6 +129,73 @@ export function countryCodeFromIpHeaders(headers?: Record<string, any> | null): 
   const code = String(Array.isArray(raw) ? raw[0] : raw).trim().toUpperCase();
   if (!code || code === 'XX' || code === 'T1') return null;
   return code;
+}
+
+const IP_COUNTRY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const ipCountryCache = new Map<string, { code: string | null; expiresAt: number }>();
+
+function extractClientIp(req: { headers?: Record<string, any>; ip?: string; socket?: { remoteAddress?: string } }): string | null {
+  const xff = req.headers?.['x-forwarded-for'];
+  const rawXff = Array.isArray(xff) ? xff[0] : xff;
+  const candidates = [
+    ...(typeof rawXff === 'string' ? rawXff.split(',').map((s) => s.trim()) : []),
+    typeof req.headers?.['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '',
+    typeof req.ip === 'string' ? req.ip.trim() : '',
+    typeof req.socket?.remoteAddress === 'string' ? req.socket.remoteAddress.trim() : '',
+  ].filter(Boolean);
+
+  for (const raw of candidates) {
+    const ip = raw.replace(/^::ffff:/i, '');
+    if (
+      ip === '127.0.0.1' ||
+      ip === '::1' ||
+      ip === 'localhost' ||
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
+      ip.toLowerCase().startsWith('fc') ||
+      ip.toLowerCase().startsWith('fd') ||
+      ip.toLowerCase().startsWith('fe80:')
+    ) {
+      continue;
+    }
+    return ip;
+  }
+  return null;
+}
+
+/**
+ * Resolves the visitor's ISO-2 country code from CDN headers first, then falls back
+ * to a fast, cached public IP lookup so direct/VPS deployments do not miss GeoIP.
+ */
+export async function resolveIpCountryFromRequest(req: {
+  headers?: Record<string, any>;
+  ip?: string;
+  socket?: { remoteAddress?: string };
+}): Promise<string | null> {
+  const headerCode = countryCodeFromIpHeaders(req.headers);
+  if (headerCode) return headerCode;
+
+  const ip = extractClientIp(req);
+  if (!ip) return null;
+
+  const cached = ipCountryCache.get(ip);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.code;
+  }
+
+  try {
+    const res = await axios.get(`https://api.country.is/${encodeURIComponent(ip)}`, { timeout: 1500 });
+    const rawCode = typeof res.data?.country === 'string' ? res.data.country.trim().toUpperCase() : '';
+    const code = /^[A-Z]{2}$/.test(rawCode) && rawCode !== 'XX' ? rawCode : null;
+    if (ipCountryCache.size > 2000) {
+      ipCountryCache.clear();
+    }
+    ipCountryCache.set(ip, { code, expiresAt: Date.now() + IP_COUNTRY_CACHE_TTL_MS });
+    return code;
+  } catch {
+    return null;
+  }
 }
 
 export async function resolveCountryFromSignals(signals: {

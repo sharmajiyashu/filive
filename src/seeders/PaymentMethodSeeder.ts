@@ -26,7 +26,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'nekpay' as const,
     displayName: 'NEKpay',
-    countries: ['IN'],
+    countries: ['ALL', '*'],
     targetAudience: 'all' as const,
     isActive: true,
   },

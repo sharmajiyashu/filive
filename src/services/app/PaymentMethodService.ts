@@ -24,15 +24,58 @@ export class PaymentMethodService {
 
   public async resolveUserCountryCode(userId?: string, countryCode?: string): Promise<string | undefined> {
     if (countryCode && countryCode.trim() !== '') {
-      return countryCode.trim().toUpperCase();
+      const normalized = countryCode.trim();
+      if (/^[a-zA-Z]{2}$/.test(normalized)) {
+        return normalized.toUpperCase();
+      }
+      const matched = await Country.findOne({
+        $or: [
+          { code: { $regex: new RegExp(`^${normalized}$`, 'i') } },
+          { name: { $regex: new RegExp(`^${normalized}$`, 'i') } },
+        ],
+      }).select('code');
+      if (matched?.code) return matched.code.toUpperCase();
+      return normalized.toUpperCase();
     }
     if (!userId) return undefined;
 
-    const user = await User.findById(userId).select('countryId');
-    if (!user?.countryId) return undefined;
+    const user = await User.findById(userId).select('countryId countryCode country nationality mobile');
+    if (!user) return undefined;
 
-    const country = await Country.findById(user.countryId).select('code');
-    return country?.code?.toUpperCase();
+    if (user.countryId) {
+      const country = await Country.findById(user.countryId).select('code');
+      if (country?.code) return country.code.toUpperCase();
+    }
+
+    const directCode = (user.countryCode || user.country || user.nationality || '').toString().trim();
+    if (directCode) {
+      if (/^[a-zA-Z]{2}$/.test(directCode)) return directCode.toUpperCase();
+      const matched = await Country.findOne({
+        $or: [
+          { code: { $regex: new RegExp(`^${directCode}$`, 'i') } },
+          { name: { $regex: new RegExp(`^${directCode}$`, 'i') } },
+        ],
+      }).select('code');
+      if (matched?.code) return matched.code.toUpperCase();
+    }
+
+    const mobile = (user.mobile || '').toString().trim();
+    if (mobile.startsWith('+92') || mobile.startsWith('92')) return 'PK';
+    if (mobile.startsWith('+880') || mobile.startsWith('880')) return 'BD';
+    if (mobile.startsWith('+971') || mobile.startsWith('971')) return 'AE';
+    if (mobile.startsWith('+91') || mobile.startsWith('91')) return 'IN';
+    return undefined;
+  }
+
+  private async isNekPayDisabledForCountry(countryCode?: string): Promise<boolean> {
+    if (!countryCode) return false;
+    const raw = await this.appSettingService.getSettingValue('payment_gateway_nekpay_country_configs');
+    if (!Array.isArray(raw)) return false;
+    const upper = countryCode.trim().toUpperCase();
+    const match = raw.find(
+      (entry: any) => String(entry?.countryCode || '').trim().toUpperCase() === upper
+    );
+    return Boolean(match && match.enabled === false);
   }
 
   private async ensureDefaults() {
@@ -157,6 +200,10 @@ export class PaymentMethodService {
         if (isFalsy) continue;
       }
 
+      if (gw === 'nekpay' && (await this.isNekPayDisabledForCountry(code))) {
+        continue;
+      }
+
       available.push({
         gateway: method.gateway,
         displayName: method.displayName,
@@ -177,7 +224,8 @@ export class PaymentMethodService {
     userId: string,
     gateway: PaymentGatewayKey,
     audience: 'user' | 'seller' | 'website' = 'user',
-    platform: 'app' | 'web' = 'app'
+    platform: 'app' | 'web' = 'app',
+    countryCodeOverride?: string
   ) {
     await this.ensureDefaults();
 
@@ -188,7 +236,7 @@ export class PaymentMethodService {
       throw new Error(`${gateway} payment gateway is currently disabled by administrator`);
     }
 
-    const userCountry = await this.resolveUserCountryCode(userId);
+    const userCountry = await this.resolveUserCountryCode(userId, countryCodeOverride);
     const countryCode = userCountry || 'IN';
 
     const method = await PaymentMethod.findOne({ gateway, isActive: true });
@@ -224,6 +272,10 @@ export class PaymentMethodService {
           );
         }
       }
+    }
+
+    if (gateway === 'nekpay' && (await this.isNekPayDisabledForCountry(countryCode))) {
+      throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
     }
 
     return { countryCode, method };
