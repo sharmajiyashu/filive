@@ -250,6 +250,7 @@ export default (router: Router) => {
    */
   sellerRouter.get('/list', async (req: any, res: Response) => {
     try {
+      res.set('Cache-Control', 'no-store');
       const currentUserId = req.user?.id || req.user?._id;
       const page = parseInt(req.query.page?.toString() || '1');
       const limit = parseInt(req.query.limit?.toString() || '20');
@@ -260,15 +261,23 @@ export default (router: Router) => {
       // Policy & Level gating check: Configured dynamically via Admin (default 2, 0 means unlocked for all)
       const appSettingService = Container.get(AppSettingService);
       const minLevelSetting = await appSettingService.getSettingValue('recharge_service_min_level');
-      const requiredLevel = minLevelSetting !== undefined && minLevelSetting !== null ? Number(minLevelSetting) : 2;
+      const parsedMin = Number(minLevelSetting);
+      const requiredLevel = minLevelSetting !== undefined && minLevelSetting !== null && Number.isFinite(parsedMin)
+        ? Math.max(0, Math.floor(parsedMin))
+        : 2;
 
       if (requiredLevel > 0 && currentUserId) {
         const caller = await User.findById(currentUserId).select('wealthCoins coins level wealthLevel').lean();
         if (caller) {
-          const callerWealth = (caller as any).wealthCoins !== undefined ? (caller as any).wealthCoins : ((caller as any).coins || 0);
           const levelService = Container.get(LevelService);
+          const callerWealth = await levelService.resolveUserWealthCoins(
+            currentUserId,
+            (caller as any).wealthCoins
+          );
           const callerLevelInfo = await levelService.getLevelInfoForCoins(callerWealth, 'rich');
-          const callerLevel = callerLevelInfo?.currentLevel?.levelNumber ?? ((caller as any).wealthLevel || (caller as any).level || 1);
+          const callerLevel = typeof callerLevelInfo?.currentLevel?.levelNumber === 'number'
+            ? callerLevelInfo.currentLevel.levelNumber
+            : Number((caller as any).wealthLevel ?? (caller as any).level ?? 0);
           if (callerLevel < requiredLevel) {
             return ResponseWrapper.success(res, {
               sellers: [],

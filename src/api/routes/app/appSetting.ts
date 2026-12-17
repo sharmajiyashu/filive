@@ -26,6 +26,7 @@ export default (router: Router) => {
    */
   settingsRouter.get('/', async (req: Request, res: Response) => {
     try {
+      res.set('Cache-Control', 'no-store');
       const appSettingService = Container.get(AppSettingService);
       let [settingsMap, countries, languages, careers, hobbies, giftTypes] = await Promise.all([
         appSettingService.getSettings(),

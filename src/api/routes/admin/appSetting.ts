@@ -211,6 +211,12 @@ export default (router: Router) => {
         if (payload.gift_commission_percent !== undefined) {
           payload.gift_commission_percent = Number(payload.gift_commission_percent);
         }
+        if (payload.recharge_service_min_level !== undefined) {
+          const parsedMinLevel = Number(payload.recharge_service_min_level);
+          payload.recharge_service_min_level = Number.isFinite(parsedMinLevel)
+            ? Math.max(0, Math.floor(parsedMinLevel))
+            : 2;
+        }
         if (payload.beans_per_usd !== undefined) {
           payload.beans_per_usd = Number(payload.beans_per_usd);
         }

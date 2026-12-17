@@ -121,7 +121,7 @@ export class UserService {
 
     const total = await User.countDocuments(query);
     const userDocs = await User.find(query)
-      .select('userId name email mobile profileImage bio location isPremium gender dob selfIntroduce height nationality country countryId maritalStatus enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute lastLoginAt createdAt referralCode referCode wealthCoins charmCoins coins')
+      .select('userId name email mobile profileImage bio location isPremium isVerified videoVerificationStatus gender dob selfIntroduce height nationality country countryId maritalStatus enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute lastLoginAt createdAt referralCode referCode wealthCoins charmCoins coins')
       .populate('profileImage')
       .populate('countryId')
       .sort(sortOptions)
@@ -219,6 +219,8 @@ export class UserService {
 
       return attachUserCountryAndAge({
         ...uObj,
+        isVerified: uObj.videoVerificationStatus === 'approved',
+        videoVerificationStatus: uObj.videoVerificationStatus || 'none',
         isOnline,
         isBusy,
         isLive,
@@ -441,7 +443,7 @@ export class UserService {
       };
     });
 
-    const richCoins = user.wealthCoins !== undefined ? user.wealthCoins : (user.coins || 0);
+    const richCoins = await this.levelService.resolveUserWealthCoins(user._id, user.wealthCoins);
     const charmCoins = user.charmCoins || 0;
     const richLevelInfo = await this.levelService.getLevelInfoForCoins(richCoins, 'rich');
     const charmLevelInfo = await this.levelService.getLevelInfoForCoins(charmCoins, 'charm');
@@ -614,6 +616,8 @@ export class UserService {
         isChatCreated,
         chatId,
         isPinned,
+        isVerified: user.videoVerificationStatus === 'approved',
+        videoVerificationStatus: user.videoVerificationStatus || 'none',
         isLive: isLiveNow,
         liveStream: resolvedLiveStream ? (resolvedLiveStream.toObject ? resolvedLiveStream.toObject() : resolvedLiveStream) : null,
         partyRoom: resolvedPartyRoom,
@@ -622,6 +626,8 @@ export class UserService {
         followedLiveRooms: followedLiveStreams,
         isBlock
       },
+      isVerified: user.videoVerificationStatus === 'approved',
+      videoVerificationStatus: user.videoVerificationStatus || 'none',
       isOnline,
       isBusy,
       status: userStatus,

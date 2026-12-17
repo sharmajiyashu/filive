@@ -150,7 +150,7 @@ export class StoryService {
     const stories = await Story.find(query)
       .populate({
         path: 'userId',
-        select: 'userId name email profileImage bio dob gender nationality country countryId height weight maritalStatus isPremium location isVerified lastLoginAt',
+        select: 'userId name email profileImage bio dob gender nationality country countryId height weight maritalStatus isPremium location isVerified videoVerificationStatus lastLoginAt',
         populate: [{ path: 'profileImage' }, { path: 'countryId' }]
       })
       .populate('images')
@@ -200,6 +200,8 @@ export class StoryService {
         const isOnline = Boolean(userObj.isOnline);
         formattedUser = await attachUserCountryAndAge({
           ...userObj,
+          isVerified: userObj.videoVerificationStatus === 'approved',
+          videoVerificationStatus: userObj.videoVerificationStatus || 'none',
           isOnline,
           status: isOnline ? 'online' : 'offline',
           isFollowing
@@ -248,7 +250,7 @@ export class StoryService {
   private commentUserPopulate() {
     return {
       path: 'userId',
-      select: 'userId name email profileImage bio dob gender nationality country countryId height weight maritalStatus isPremium location isVerified lastLoginAt',
+      select: 'userId name email profileImage bio dob gender nationality country countryId height weight maritalStatus isPremium location isVerified videoVerificationStatus lastLoginAt',
       populate: [{ path: 'profileImage' }, { path: 'countryId' }]
     };
   }

@@ -9,6 +9,13 @@ export interface ISeat {
   occupiedAt?: Date;
 }
 
+export interface IKickEntry {
+  userId: mongoose.Types.ObjectId;
+  kickedBy?: mongoose.Types.ObjectId;
+  kickedAt: Date;
+  expiresAt: Date;
+}
+
 export interface IRoom extends Document {
   hostId: mongoose.Types.ObjectId;
   roomId?: number;
@@ -22,6 +29,7 @@ export interface IRoom extends Document {
   roomType?: 'livestream' | 'party_room';
   partyRoomOption?: 'live' | 'chat';
   blockedUsers?: mongoose.Types.ObjectId[];
+  kickedUsers?: IKickEntry[];
   seats?: ISeat[];
   startedAt: Date;
   endedAt?: Date;
@@ -63,6 +71,14 @@ const RoomSchema: Schema = new Schema(
     roomType: { type: String, enum: ['livestream', 'party_room'], default: 'livestream' },
     partyRoomOption: { type: String, enum: ['live', 'chat'], default: 'live' },
     blockedUsers: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    kickedUsers: [
+      {
+        userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        kickedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        kickedAt: { type: Date, default: Date.now },
+        expiresAt: { type: Date, required: true }
+      }
+    ],
     maxSeats: { type: Number, default: 8 },
     duration: { type: Number, default: 0 },
     announcement: { type: String, default: '' },

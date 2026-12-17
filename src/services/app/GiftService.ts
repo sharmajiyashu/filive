@@ -8,6 +8,7 @@ import Room from '../../models/Room';
 import AppLogger from '../../api/loaders/logger';
 import { AgencyCommissionService } from './AgencyCommissionService';
 import { AppSettingService } from '../common/AppSettingService';
+import { LevelService } from './LevelService';
 import { ACTIVE_STORE_POPULATE, formatUserActiveStoreItems } from '../../utils/activeStorePopulate';
 
 import Banner from '../../models/Banner';
@@ -315,10 +316,10 @@ export class GiftService {
     const commissionAmount = Math.round((totalPrice * giftCommissionPercent) / 100);
     const hostBeansEarned = Math.max(0, totalPrice - commissionAmount);
 
-    // 6. Deduct sender recharge coins and credit receiver beans atomically (remaining after commission cut)
+    // 6. Deduct sender recharge coins ONLY (wealthCoins only tracks credits/recharges, never gift spending)
     const updatedSender = await User.findOneAndUpdate(
       { _id: senderId, coins: { $gte: totalPrice } },
-      { $inc: { coins: -totalPrice, wealthCoins: totalPrice } },
+      { $inc: { coins: -totalPrice } },
       { new: true }
     );
     if (!updatedSender) {
@@ -445,12 +446,18 @@ export class GiftService {
       isComboEnabled: gift.isComboEnabled !== false,
     };
 
+    const levelService = Container.get(LevelService);
+    const resolvedSenderWealthCoins = await levelService.resolveUserWealthCoins(
+      senderId,
+      updatedSender.wealthCoins
+    );
+
     return {
       gift: formattedGift,
       quantity,
       sender: toPublicUser(formattedSender || updatedSender, {
         coins: updatedSender.coins,
-        wealthCoins: updatedSender.wealthCoins,
+        wealthCoins: resolvedSenderWealthCoins,
       }),
       host: toPublicUser(formattedReceiver || updatedReceiver, {
         coins: updatedReceiver.coins,

@@ -82,38 +82,43 @@ export class LevelService {
       'exchange',
     ];
 
-    const agg = await CoinHistory.aggregate([
-      {
-        $match: {
-          userId: userObjectId,
-          amount: { $gt: 0 },
-          type: { $in: creditTypes },
-          wallet: { $nin: ['beans', 'coinSellerCoins'] },
-          status: { $nin: NON_COMPLETED_COIN_STATUSES },
-          $or: [
-            { wallet: 'coins' },
-            {
-              $and: [
-                { description: { $not: /\(seller\)/i } },
-                { description: { $not: /\(trader\)/i } },
-                { description: { $not: /coin seller/i } },
-              ],
-            },
-          ],
+    const [agg, hasAnyHistory] = await Promise.all([
+      CoinHistory.aggregate([
+        {
+          $match: {
+            userId: userObjectId,
+            amount: { $gt: 0 },
+            type: { $in: creditTypes },
+            wallet: { $nin: ['beans', 'coinSellerCoins'] },
+            status: { $nin: NON_COMPLETED_COIN_STATUSES },
+            $or: [
+              { wallet: 'coins' },
+              {
+                $and: [
+                  { description: { $not: /\(seller\)/i } },
+                  { description: { $not: /\(trader\)/i } },
+                  { description: { $not: /coin seller/i } },
+                ],
+              },
+            ],
+          },
         },
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: '$amount' },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: '$amount' },
+          },
         },
-      },
+      ]),
+      CoinHistory.exists({ userId: userObjectId }),
     ]);
 
     const historicalCredits = Math.max(0, Number(agg[0]?.total || 0));
-    const resolved = Math.max(baseWealth, historicalCredits);
+    // Once a user has CoinHistory, canonical credits are the exact source of truth
+    // (heals both under-counted wealthCoins and previously spend-inflated wealthCoins).
+    const resolved = hasAnyHistory ? historicalCredits : baseWealth;
 
-    if (syncToDb && resolved > baseWealth) {
+    if (syncToDb && resolved !== baseWealth) {
       await User.updateOne({ _id: userObjectId }, { $set: { wealthCoins: resolved } }).catch(() => {});
     }
 
@@ -134,6 +139,20 @@ export class LevelService {
       expiresAt: now + 60000, // 60 seconds TTL
     };
     return levels;
+  }
+
+  private formatLevelObj(level: any, hasZeroTier: boolean) {
+    const obj = level.toObject ? level.toObject() : { ...level };
+    const lvlNum = Number(obj.levelNumber || 0);
+    if (hasZeroTier && lvlNum === 1 && Number(obj.minCoins || 0) <= 0) {
+      obj.minCoins = 1;
+    }
+    obj.levelRange = obj.rangeText || obj.levelRange || getLevelRangeText(lvlNum);
+    obj.rangeText = obj.rangeText || getLevelRangeText(lvlNum);
+    const rawUrl = obj.image?.url || (typeof obj.image === 'string' ? obj.image : obj.imageUrl);
+    obj.imageUrl = formatLevelImageUrl(rawUrl);
+    obj.badgeType = obj.badgeType || (obj.imageUrl?.endsWith('.svga') ? 'svga' : 'image');
+    return obj;
   }
 
   public async getLevelInfoForCoins(coins: number, type: 'rich' | 'charm' = 'rich') {
@@ -162,40 +181,40 @@ export class LevelService {
       };
     }
 
-    // Find current level based on coin count
+    // Find current level based on coin count (0 coins stays at Level 0 when Level 0 exists)
     const safeCoins = Math.max(0, Number(coins) || 0);
-    const rawSorted = [...levels].sort(
-      (a, b) => (Number(a.minCoins || 0) - Number(b.minCoins || 0)) || (Number(a.levelNumber || 0) - Number(b.levelNumber || 0))
+    const hasZeroTier = levels.some(l => Number(l.levelNumber || 0) === 0);
+    const normalizedLevels = levels.map(l => this.formatLevelObj(l, hasZeroTier));
+    const effectiveLevels = [...normalizedLevels].sort(
+      (a, b) => (Number(a.levelNumber || 0) - Number(b.levelNumber || 0)) || (Number(a.minCoins || 0) - Number(b.minCoins || 0))
     );
-    const hasPositiveTiers = rawSorted.some(l => Number(l.levelNumber || 0) > 0);
-    const effectiveLevels = hasPositiveTiers
-      ? rawSorted.filter(
-          l => !(Number(l.levelNumber || 0) === 0 && Number(l.minCoins || 0) === 0 && Number(l.maxCoins || 0) === 0)
-        )
-      : rawSorted;
 
-    // Pick the highest tier whose minCoins threshold is reached so boundary values (e.g. 20,000) level up immediately
     let currentIndex = 0;
-    for (let i = 0; i < effectiveLevels.length; i++) {
-      if (safeCoins >= Number(effectiveLevels[i].minCoins || 0)) {
-        currentIndex = i;
+    if (safeCoins <= 0) {
+      const zeroIdx = effectiveLevels.findIndex(l => Number(l.levelNumber || 0) === 0);
+      currentIndex = zeroIdx >= 0 ? zeroIdx : 0;
+    } else {
+      for (let i = 0; i < effectiveLevels.length; i++) {
+        if (safeCoins >= Number(effectiveLevels[i].minCoins || 0)) {
+          currentIndex = i;
+        }
       }
     }
 
-    const currentLevel = effectiveLevels[currentIndex] || rawSorted[0];
-    const nextLevel = currentIndex >= 0 && currentIndex < effectiveLevels.length - 1 ? effectiveLevels[currentIndex + 1] : null;
+    const currentObj = effectiveLevels[currentIndex];
+    const nextObj = currentIndex >= 0 && currentIndex < effectiveLevels.length - 1 ? effectiveLevels[currentIndex + 1] : null;
 
     let progressPercentage = 0;
-    if (nextLevel) {
-      const tierStart = Number(currentLevel.minCoins || 0);
-      const nextMin = Number(nextLevel.minCoins || 0);
-      const fallbackMax = Number(currentLevel.maxCoins || 0);
+    if (nextObj) {
+      const tierStart = Number(currentObj.minCoins || 0);
+      const nextMin = Number(nextObj.minCoins || 0);
+      const fallbackMax = Number(currentObj.maxCoins || 0);
       const range = nextMin > tierStart ? nextMin - tierStart : fallbackMax - tierStart;
       if (range > 0) {
         const rawPct = ((safeCoins - tierStart) / range) * 100;
         progressPercentage = Math.min(100, Math.max(0, Math.round(rawPct * 100) / 100));
       } else {
-        progressPercentage = 100;
+        progressPercentage = safeCoins >= nextMin ? 100 : 0;
       }
     } else {
       progressPercentage = 100;
@@ -203,23 +222,6 @@ export class LevelService {
 
     // Ensure it's bounded between 0 and 100 and clean to 2 decimal places
     progressPercentage = Math.min(100, Math.max(0, Number(progressPercentage.toFixed(2))));
-
-    const currentObj = currentLevel.toObject ? currentLevel.toObject() : { ...currentLevel };
-    currentObj.levelRange = currentObj.rangeText || currentObj.levelRange || getLevelRangeText(currentObj.levelNumber);
-    currentObj.rangeText = currentObj.rangeText || getLevelRangeText(currentObj.levelNumber);
-    const rawCurrentUrl = currentObj.image?.url || (typeof currentObj.image === 'string' ? currentObj.image : currentObj.imageUrl);
-    currentObj.imageUrl = formatLevelImageUrl(rawCurrentUrl);
-    currentObj.badgeType = currentObj.badgeType || (currentObj.imageUrl?.endsWith('.svga') ? 'svga' : 'image');
-
-    let nextObj = null;
-    if (nextLevel) {
-      nextObj = nextLevel.toObject ? nextLevel.toObject() : { ...nextLevel };
-      nextObj.levelRange = nextObj.rangeText || nextObj.levelRange || getLevelRangeText(nextObj.levelNumber);
-      nextObj.rangeText = nextObj.rangeText || getLevelRangeText(nextObj.levelNumber);
-      const rawNextUrl = nextObj.image?.url || (typeof nextObj.image === 'string' ? nextObj.image : nextObj.imageUrl);
-      nextObj.imageUrl = formatLevelImageUrl(rawNextUrl);
-      nextObj.badgeType = nextObj.badgeType || (nextObj.imageUrl?.endsWith('.svga') ? 'svga' : 'image');
-    }
 
     return {
       currentLevel: currentObj,
@@ -241,14 +243,14 @@ export class LevelService {
       return [...getDefaultLevels('rich'), ...getDefaultLevels('charm')];
     }
 
+    const hasZeroByType = {
+      rich: levels.some(l => l.type === 'rich' && Number(l.levelNumber || 0) === 0),
+      charm: levels.some(l => l.type === 'charm' && Number(l.levelNumber || 0) === 0),
+    };
+
     return levels.map(l => {
-      const obj = l.toObject ? l.toObject() : { ...l };
-      obj.levelRange = obj.rangeText || obj.levelRange || getLevelRangeText(obj.levelNumber);
-      obj.rangeText = obj.rangeText || getLevelRangeText(obj.levelNumber);
-      const rawUrl = obj.image?.url || (typeof obj.image === 'string' ? obj.image : obj.imageUrl);
-      obj.imageUrl = formatLevelImageUrl(rawUrl);
-      obj.badgeType = obj.badgeType || (obj.imageUrl?.endsWith('.svga') ? 'svga' : 'image');
-      return obj;
+      const t = l.type === 'charm' ? 'charm' : 'rich';
+      return this.formatLevelObj(l, hasZeroByType[t]);
     });
   }
 }

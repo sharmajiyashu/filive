@@ -533,11 +533,22 @@ export default (router: Router) => {
     }
   });
 
-  appRouter.post('/security/send-bind-otp', async (req: any, res: Response) => {
+  appRouter.post('/security/check-bind-mobile', async (req: any, res: Response) => {
     try {
       const userId = req.user.id;
       const { mobile, extension } = req.body || {};
-      const result = await securityService.sendBindMobileOtp(userId, mobile, extension);
+      const result = await securityService.checkBindMobileAvailability(userId, mobile, extension);
+      return ResponseWrapper.success(res, result, 'Mobile number is available');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  appRouter.post('/security/send-bind-otp', async (req: any, res: Response) => {
+    try {
+      const userId = req.user.id;
+      const { mobile, extension, channel } = req.body || {};
+      const result = await securityService.sendBindMobileOtp(userId, mobile, extension, channel);
       return ResponseWrapper.success(res, result, result.message);
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -547,8 +558,8 @@ export default (router: Router) => {
   appRouter.post('/security/bind-mobile', async (req: any, res: Response) => {
     try {
       const userId = req.user.id;
-      const { mobile, extension, otp } = req.body || {};
-      const result = await securityService.bindMobile(userId, mobile, extension, otp);
+      const { mobile, extension, otp, accessToken } = req.body || {};
+      const result = await securityService.bindMobile(userId, mobile, extension, otp, accessToken);
       return ResponseWrapper.success(res, result, 'Phone number bound successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);

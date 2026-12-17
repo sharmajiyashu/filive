@@ -157,6 +157,26 @@ export class AdminLiveService {
     obj.formattedSeats = formattedSeats;
     obj.maxSeats = maxSeats;
 
+    if (Array.isArray(obj.kickedUsers)) {
+      const nowMs = Date.now();
+      obj.kickedUsers = obj.kickedUsers.filter((k: any) => k?.expiresAt && new Date(k.expiresAt).getTime() > nowMs);
+    }
+
+    if (obj.hostId) {
+      try {
+        const RoomSetting = (await import('../../models/RoomSetting')).default;
+        const hId = obj.hostId._id ? obj.hostId._id.toString() : obj.hostId.toString();
+        const setting: any = await RoomSetting.findOne({ hostId: hId }).populate({
+          path: 'admins',
+          select: 'userId name profileImage',
+          populate: { path: 'profileImage' },
+        }).lean();
+        obj.roomAdmins = setting?.admins || [];
+      } catch {
+        obj.roomAdmins = [];
+      }
+    }
+
     return obj;
   }
 
@@ -257,6 +277,17 @@ export class AdminLiveService {
         .populate({
           path: 'roomTheme',
           populate: { path: 'media' },
+        })
+        .populate('roomPhoto')
+        .populate({
+          path: 'blockedUsers',
+          select: 'userId name profileImage',
+          populate: { path: 'profileImage' },
+        })
+        .populate({
+          path: 'kickedUsers.userId',
+          select: 'userId name profileImage',
+          populate: { path: 'profileImage' },
         })
         .sort({ viewerCount: -1, startedAt: -1 })
         .skip((page - 1) * limit)
@@ -663,6 +694,8 @@ export class AdminLiveService {
     partyRoomOption?: 'live' | 'chat';
     maxSeats?: number;
     roomTheme?: string;
+    roomPhoto?: string;
+    removeRoomPhoto?: boolean | string;
     status?: 'live' | 'ended';
   }) {
     let room = mongoose.Types.ObjectId.isValid(roomIdOrChannel)
@@ -694,6 +727,22 @@ export class AdminLiveService {
         ? new mongoose.Types.ObjectId(data.roomTheme)
         : undefined;
     }
+    let photoCleared = false;
+    if (data.removeRoomPhoto === true || data.removeRoomPhoto === 'true') {
+      room.roomPhoto = undefined;
+      photoCleared = true;
+    } else if (data.roomPhoto) {
+      if (mongoose.Types.ObjectId.isValid(data.roomPhoto)) {
+        room.roomPhoto = new mongoose.Types.ObjectId(data.roomPhoto);
+      } else if (data.roomPhoto.startsWith('http://') || data.roomPhoto.startsWith('https://')) {
+        const MediaModel = mongoose.model('Media');
+        let media = await MediaModel.findOne({ url: data.roomPhoto });
+        if (!media) {
+          media = await MediaModel.create({ url: data.roomPhoto, mimetype: 'image/jpeg', type: 'image' });
+        }
+        room.roomPhoto = media._id as mongoose.Types.ObjectId;
+      }
+    }
     if (data.maxSeats !== undefined && data.maxSeats > 0) {
       room.maxSeats = data.maxSeats;
       room.seats = room.seats || [];
@@ -714,16 +763,19 @@ export class AdminLiveService {
     if (room.hostId) {
       try {
         const RoomSetting = (await import('../../models/RoomSetting')).default;
+        const settingUpdate: any = {
+          $set: {
+            ...(data.title ? { title: room.title } : {}),
+            ...(data.announcement !== undefined ? { announcement: room.announcement } : {}),
+            ...(data.roomTheme ? { roomTheme: room.roomTheme } : {}),
+            ...(data.maxSeats ? { maxSeats: room.maxSeats } : {}),
+            ...(room.roomPhoto ? { roomPhoto: room.roomPhoto } : {}),
+          },
+          ...(photoCleared ? { $unset: { roomPhoto: '' } } : {}),
+        };
         await RoomSetting.findOneAndUpdate(
           { hostId: room.hostId },
-          {
-            $set: {
-              ...(data.title ? { title: room.title } : {}),
-              ...(data.announcement !== undefined ? { announcement: room.announcement } : {}),
-              ...(data.roomTheme ? { roomTheme: room.roomTheme } : {}),
-              ...(data.maxSeats ? { maxSeats: room.maxSeats } : {}),
-            }
-          },
+          settingUpdate,
           { upsert: true }
         );
       } catch (err) {
@@ -734,7 +786,9 @@ export class AdminLiveService {
     await room.save();
     await room.populate([
       { path: 'hostId', select: 'userId name email profileImage country', populate: { path: 'profileImage' } },
-      { path: 'roomTheme' },
+      { path: 'roomTheme', populate: { path: 'media' } },
+      { path: 'roomPhoto' },
+      { path: 'seats.userId', select: 'userId name email profileImage wealthCoins isPremium gender country', populate: { path: 'profileImage' } },
     ]);
 
     // Live socket broadcast
@@ -742,19 +796,32 @@ export class AdminLiveService {
       try {
         const io = (this.liveStreamService as any).getSocketIo?.();
         if (io) {
+          const fullRoom = await this.liveStreamService.populateRoomWithDailyRank(room, undefined, false);
+          (this.liveStreamService as any).broadcastToRoom?.(room.channelName, 'room_updated', fullRoom);
           (this.liveStreamService as any).broadcastToRoom?.(room.channelName, 'room_settings_updated', {
+            channelName: room.channelName,
             title: room.title,
             announcement: room.announcement,
             maxSeats: room.maxSeats,
             roomType: room.roomType,
             partyRoomOption: room.partyRoomOption,
             roomTheme: room.roomTheme,
+            roomPhoto: room.roomPhoto || null,
           });
           (this.liveStreamService as any).broadcastToRoom?.(room.channelName, 'room_info', {
             channelName: room.channelName,
             title: room.title,
             announcement: room.announcement,
+            roomPhoto: room.roomPhoto || null,
           });
+          if (data.maxSeats !== undefined) {
+            const formattedSeats = await this.liveStreamService.formatSeats(room.toObject().seats || []);
+            (this.liveStreamService as any).broadcastToRoom?.(room.channelName, 'seat_updated', {
+              channelName: room.channelName,
+              maxSeats: room.maxSeats,
+              seats: formattedSeats,
+            });
+          }
         }
       } catch (socketErr) {
         // non-blocking

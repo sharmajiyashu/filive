@@ -1,8 +1,11 @@
-import { Service } from 'typedi';
+import { Container, Service } from 'typedi';
 import mongoose from 'mongoose';
 import bcrypt from 'bcrypt';
+import axios from 'axios';
 import User from '../../models/User';
 import AppLogger from '../../api/loaders/logger';
+import OtpDeliveryService from '../common/OtpDeliveryService';
+import { AppSettingService } from '../common/AppSettingService';
 
 export interface ISecurityStatus {
   userId?: number;
@@ -59,27 +62,62 @@ export class AccountSecurityService {
     };
   }
 
-  /**
-   * Send OTP for binding a new mobile phone number
-   */
-  public async sendBindMobileOtp(userId: string, mobile: string, extension: string = '+91') {
-    const cleanExtension = extension.startsWith('+') ? extension : `+${extension}`;
-    const cleanMobile = mobile.replace(/[^0-9]/g, '');
+  private normalizeMobileParts(mobile: string, extension: string = '+91') {
+    const cleanExtDigits = (extension || '91').replace(/\D/g, '') || '91';
+    const cleanExtension = `+${cleanExtDigits}`;
+    let cleanMobile = (mobile || '').replace(/\D/g, '');
+    if (
+      cleanExtDigits &&
+      cleanMobile.startsWith(cleanExtDigits) &&
+      cleanMobile.length > cleanExtDigits.length + 6
+    ) {
+      cleanMobile = cleanMobile.slice(cleanExtDigits.length);
+    }
     const fullMobile = `${cleanExtension}${cleanMobile}`;
+    const candidates = Array.from(
+      new Set([
+        fullMobile,
+        `${cleanExtDigits}${cleanMobile}`,
+        cleanMobile,
+        `+${cleanMobile}`,
+      ].filter((v) => v && v.replace(/\D/g, '').length >= 5))
+    );
+    return { cleanExtension, cleanExtDigits, cleanMobile, fullMobile, candidates };
+  }
 
-    if (!cleanMobile || cleanMobile.length < 5) {
-      throw new Error('Invalid mobile phone number');
+  public async checkBindMobileAvailability(
+    userId: string,
+    mobile: string,
+    extension: string = '+91'
+  ) {
+    const { cleanMobile, fullMobile, candidates } = this.normalizeMobileParts(mobile, extension);
+    if (!cleanMobile || cleanMobile.length < 7 || cleanMobile.length > 15) {
+      throw new Error('Please enter a valid mobile phone number');
     }
 
-    // Check if this mobile is already bound to another account
     const existing = await User.findOne({
-      mobile: fullMobile,
+      mobile: { $in: candidates },
       _id: { $ne: new mongoose.Types.ObjectId(userId) },
     });
 
     if (existing) {
       throw new Error('This phone number is already bound to another account');
     }
+
+    return { available: true, fullMobile };
+  }
+
+  /**
+   * Send OTP for binding a new mobile phone number (with real OTP delivery via OtpDeliveryService)
+   */
+  public async sendBindMobileOtp(
+    userId: string,
+    mobile: string,
+    extension: string = '+91',
+    preferredChannel: 'whatsapp' | 'sms' | 'auto' = 'auto'
+  ) {
+    const { cleanExtDigits, fullMobile } = this.normalizeMobileParts(mobile, extension);
+    await this.checkBindMobileAvailability(userId, mobile, extension);
 
     const user = await User.findById(userId);
     if (!user) {
@@ -94,30 +132,159 @@ export class AccountSecurityService {
     user.otpExpires = otpExpires;
     await user.save();
 
-    AppLogger.info(`[AccountSecurity] Generated binding OTP ${otp} for user ${userId} and mobile ${fullMobile}`);
+    const delivery = await OtpDeliveryService.deliverOtp({
+      mobile: fullMobile,
+      otp,
+      extension: cleanExtDigits,
+      preferredChannel,
+    });
+
+    AppLogger.info(
+      `[AccountSecurity] Dispatched binding OTP via ${delivery.channel} for user ${userId} and mobile ${fullMobile}`
+    );
 
     return {
-      message: 'OTP sent successfully',
+      message: delivery.message || 'OTP sent successfully',
       fullMobile,
-      // In non-production or for testing ease, return OTP
+      channel: delivery.channel,
       otp: process.env.NODE_ENV !== 'production' ? otp : undefined,
     };
   }
 
   /**
-   * Verify OTP and bind the mobile phone number
+   * Verify MSG91 SendOTP Widget access token and bind the verified phone number to the current account.
    */
-  public async bindMobile(userId: string, mobile: string, extension: string = '+91', otp: string) {
-    const cleanExtension = extension.startsWith('+') ? extension : `+${extension}`;
-    const cleanMobile = mobile.replace(/[^0-9]/g, '');
-    const fullMobile = `${cleanExtension}${cleanMobile}`;
+  public async bindMobileWithMsg91(
+    userId: string,
+    payload: { accessToken: string; mobile?: string; extension?: string }
+  ) {
+    const accessToken = (payload.accessToken || '').toString().trim();
+    if (!accessToken) {
+      throw new Error('MSG91 access token is required');
+    }
+
+    const appSettingService = Container.get(AppSettingService);
+    const settings = await appSettingService.getSettings();
+    const msg91AuthKey = (settings.msg91_auth_key || process.env.MSG91_AUTH_KEY || '')
+      .toString()
+      .trim();
+    if (!msg91AuthKey) {
+      throw new Error('MSG91_AUTH_KEY is not configured on the server');
+    }
+
+    let verifiedPhone = '';
+    try {
+      const response = await axios.post(
+        'https://control.msg91.com/api/v5/widget/verifyAccessToken',
+        {
+          authkey: msg91AuthKey,
+          'access-token': accessToken,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            authkey: msg91AuthKey,
+          },
+          timeout: 10000,
+        }
+      );
+
+      const resData = response.data || {};
+      if (resData.type !== 'success' && resData.status !== 'success') {
+        throw new Error(resData.message || 'MSG91 verification failed');
+      }
+
+      const rawMessage = resData.message;
+      if (typeof rawMessage === 'string') {
+        const digits = rawMessage.replace(/\D/g, '');
+        if (digits.length >= 7 && digits.length <= 15) {
+          verifiedPhone = `+${digits}`;
+        }
+      } else if (rawMessage && typeof rawMessage === 'object') {
+        const msgMobile = (
+          rawMessage.mobile ||
+          rawMessage.identifier ||
+          rawMessage.phone ||
+          ''
+        ).toString();
+        const digits = msgMobile.replace(/\D/g, '');
+        if (digits.length >= 7 && digits.length <= 15) {
+          verifiedPhone = `+${digits}`;
+        }
+      }
+    } catch (err: any) {
+      AppLogger.error(
+        `[AccountSecurity] MSG91 Access Token verification failed: ${err?.response?.data?.message || err?.message}`
+      );
+      throw new Error(
+        err?.response?.data?.message || err?.message || 'Invalid or expired MSG91 OTP token'
+      );
+    }
+
+    const fallbackExtDigits = (payload.extension || '91').toString().replace(/\D/g, '') || '91';
+    const fallbackMobDigits = (payload.mobile || '').toString().replace(/\D/g, '');
+    if (!verifiedPhone && fallbackMobDigits.length >= 7) {
+      verifiedPhone = `+${fallbackExtDigits}${fallbackMobDigits}`;
+    }
+
+    if (!verifiedPhone) {
+      throw new Error('Verified phone number could not be resolved from MSG91 token');
+    }
+
+    const verifiedDigits = verifiedPhone.replace(/\D/g, '');
+    const candidates = Array.from(
+      new Set([
+        verifiedPhone,
+        verifiedDigits,
+        fallbackMobDigits ? `+${fallbackExtDigits}${fallbackMobDigits}` : '',
+        fallbackMobDigits ? `${fallbackExtDigits}${fallbackMobDigits}` : '',
+        fallbackMobDigits,
+      ].filter((v) => v && v.replace(/\D/g, '').length >= 7))
+    );
+
+    const existing = await User.findOne({
+      mobile: { $in: candidates },
+      _id: { $ne: new mongoose.Types.ObjectId(userId) },
+    });
+    if (existing) {
+      throw new Error('This phone number is already bound to another account');
+    }
 
     const user = await User.findById(userId);
     if (!user) {
       throw new Error('User not found');
     }
 
-    if (!user.otp || user.otp !== otp.trim()) {
+    user.mobile = verifiedPhone;
+    user.otp = undefined;
+    user.otpExpires = undefined;
+    await user.save();
+
+    return this.getSecurityStatus(userId);
+  }
+
+  /**
+   * Verify OTP and bind the mobile phone number
+   */
+  public async bindMobile(
+    userId: string,
+    mobile: string,
+    extension: string = '+91',
+    otp: string,
+    accessToken?: string
+  ) {
+    if (accessToken && accessToken.trim().length > 0) {
+      return this.bindMobileWithMsg91(userId, { accessToken, mobile, extension });
+    }
+
+    const { fullMobile, candidates } = this.normalizeMobileParts(mobile, extension);
+
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new Error('User not found');
+    }
+
+    if (!otp || !user.otp || user.otp !== otp.trim()) {
       throw new Error('Invalid OTP');
     }
 
@@ -125,9 +292,9 @@ export class AccountSecurityService {
       throw new Error('OTP has expired. Please request a new one');
     }
 
-    // Double check uniqueness
+    // Double check uniqueness across normalized candidate formats
     const existing = await User.findOne({
-      mobile: fullMobile,
+      mobile: { $in: candidates },
       _id: { $ne: new mongoose.Types.ObjectId(userId) },
     });
 

@@ -50,19 +50,50 @@ export default (socket: AuthenticatedSocket, io: Server) => {
         return;
       }
 
-      const cleanChannel = channelName.replace(/^(live_)+/, '');
-      socket.join(channelName);
-      socket.join(`live_${channelName}`);
-      socket.join(`room_${channelName}`);
-      if (cleanChannel && cleanChannel !== channelName) {
-        socket.join(cleanChannel);
-        socket.join(`live_${cleanChannel}`);
-        socket.join(`room_${cleanChannel}`);
+      const cleanChannel = channelName.replace(/^(live_|room_)+/, '');
+      const nextRoomVariants = Array.from(
+        new Set([
+          channelName,
+          `live_${channelName}`,
+          `room_${channelName}`,
+          cleanChannel,
+          cleanChannel ? `live_${cleanChannel}` : '',
+          cleanChannel ? `room_${cleanChannel}` : '',
+        ].filter(Boolean))
+      );
+      const nextVariantSet = new Set(nextRoomVariants);
+
+      const socketData = (socket.data = socket.data || {});
+      const prevVariants: Set<string> | undefined = socketData.activeRoomVariants;
+      if (prevVariants && prevVariants.size > 0) {
+        for (const oldVar of prevVariants) {
+          if (!nextVariantSet.has(oldVar)) {
+            socket.leave(oldVar);
+          }
+        }
       }
-      AppLogger.info(`[Socket Event: join_room/join_live] Socket joined room variants for ${channelName}. userId=${userId}`);
+      socketData.activeRoomVariants = nextVariantSet;
 
       AppLogger.info(`[Socket Event: join_room/join_live] Calling liveStreamService.joinLiveStream for userId=${userId}, channelName=${channelName}`);
       const liveStream = await liveStreamService.joinLiveStream(userId, channelName);
+      if (liveStream?.channelName) {
+        const canonicalClean = liveStream.channelName.replace(/^(live_|room_)+/, '');
+        for (const extra of [
+          liveStream.channelName,
+          `live_${liveStream.channelName}`,
+          `room_${liveStream.channelName}`,
+          canonicalClean,
+          canonicalClean ? `live_${canonicalClean}` : '',
+          canonicalClean ? `room_${canonicalClean}` : '',
+        ]) {
+          if (extra) nextVariantSet.add(extra);
+        }
+      }
+      for (const variant of nextVariantSet) {
+        socket.join(variant);
+      }
+      AppLogger.info(`[Socket Event: join_room/join_live] Socket joined room variants for ${channelName}. userId=${userId}`);
+
       partyRoomRankingService.recordJoin(channelName, userId);
       AppLogger.info(`[Socket Event: join_room/join_live] liveStreamService.joinLiveStream returned successfully. viewerCount=${liveStream.viewerCount}`);
 
@@ -175,7 +206,7 @@ export default (socket: AuthenticatedSocket, io: Server) => {
       AppLogger.info(`[Socket Event: join_room/join_live] Success. User ${userId} joined room_${channelName}`);
     } catch (error: any) {
       const knownErrors = ['Live stream not found or has ended', 'Invalid user ID', 'You are blocked and kicked from this room', 'You are banned from live streaming'];
-      if (knownErrors.includes(error.message)) {
+      if (knownErrors.includes(error.message) || (typeof error.message === 'string' && error.message.toLowerCase().includes('kicked from this room'))) {
         AppLogger.warn(`[Socket Event: join_room/join_live] Warning for userId=${userId}: ${error.message}`);
       } else {
         AppLogger.error(`[Socket Event: join_room/join_live] Error occurred for userId=${userId}: ${error.message}`, error);
@@ -200,13 +231,19 @@ export default (socket: AuthenticatedSocket, io: Server) => {
 
       const cleanLeaveChan = channelName.replace(/^(live_|room_)+/, '');
       AppLogger.info(`[Socket Event: leave_room/leave_live] Socket leaving room variants for ${channelName}. userId=${userId}`);
-      socket.leave(channelName);
-      socket.leave(`live_${channelName}`);
-      socket.leave(`room_${channelName}`);
-      if (cleanLeaveChan) {
-        socket.leave(cleanLeaveChan);
-        socket.leave(`live_${cleanLeaveChan}`);
-        socket.leave(`room_${cleanLeaveChan}`);
+      const leaveSet = new Set([
+        channelName,
+        `live_${channelName}`,
+        `room_${channelName}`,
+        cleanLeaveChan,
+        cleanLeaveChan ? `live_${cleanLeaveChan}` : '',
+        cleanLeaveChan ? `room_${cleanLeaveChan}` : '',
+      ].filter(Boolean));
+      const socketData = (socket.data = socket.data || {});
+      const trackedVariants: Set<string> | undefined = socketData.activeRoomVariants;
+      for (const v of leaveSet) {
+        socket.leave(v);
+        trackedVariants?.delete(v);
       }
 
       AppLogger.info(`[Socket Event: leave_room/leave_live] Calling liveStreamService.leaveLiveStream for userId=${userId}, channelName=${channelName}`);
@@ -1038,19 +1075,17 @@ export default (socket: AuthenticatedSocket, io: Server) => {
       AppLogger.info(`[Socket Event: disconnect] Scheduling viewer/seat check for userId=${userId} in 6 seconds`);
       setTimeout(async () => {
         try {
-          // If user reconnected with any socket (e.g. brief network switch), keep them in stream
-          const userRoom = io.sockets.adapter.rooms.get(`user_${userId}`);
-          if (userRoom && userRoom.size > 0) {
-            AppLogger.info(`[Socket Event: disconnect] Viewer userId=${userId} reconnected (${userRoom.size} sockets). Keeping in stream.`);
-            return;
-          }
-
           const streamsWatched = await Room.find({
             status: 'live',
             $or: [{ viewers: userId }, { 'seats.userId': userId }]
           });
           AppLogger.info(`[Socket Event: disconnect] Found ${streamsWatched.length} active streams (viewer or seated) for user ${userId} after timeout`);
           for (const stream of streamsWatched) {
+            // Only keep the user in THIS stream if they still have an active socket joined to THIS specific room
+            if (liveStreamService.isUserInRoomSocket(userId, stream.channelName)) {
+              AppLogger.info(`[Socket Event: disconnect] User ${userId} still has an active socket in stream ${stream.channelName}. Keeping in stream.`);
+              continue;
+            }
             AppLogger.info(`[Socket Event: disconnect] Removing viewer/seat ${userId} from stream ${stream.channelName}`);
             const updatedStream = await liveStreamService.leaveLiveStream(userId, stream.channelName);
 

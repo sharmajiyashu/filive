@@ -7,6 +7,10 @@ import { adminAuthMiddleware } from '../../middleware/adminAuthMiddleware';
 import Room from '../../../models/Room';
 import User from '../../../models/User';
 import CoinHistory from '../../../models/CoinHistory';
+import upload from '../../middleware/upload';
+import { CloudinaryService } from '../../../services/common/CloudinaryService';
+import { MediaService } from '../../../services/common/MediaService';
+import { MediaType } from '../../../constants/enum';
 
 export default (router: Router) => {
   const liveStreamService = Container.get(LiveStreamService);
@@ -134,9 +138,9 @@ export default (router: Router) => {
     }
   });
 
-  liveRouter.post('/start', async (req: any, res: Response) => {
+  liveRouter.post('/start', upload.single('roomPhoto'), async (req: any, res: Response) => {
     try {
-      const { hostId, title, roomType, partyRoomOption, roomTheme } = req.body;
+      const { hostId, title, roomType, partyRoomOption, roomTheme, announcement, maxSeats } = req.body;
       if (!hostId || !title) {
         throw new Error('Host user ID and room title are required');
       }
@@ -145,7 +149,12 @@ export default (router: Router) => {
         title,
         roomType || 'party_room',
         partyRoomOption || 'live',
-        roomTheme
+        roomTheme,
+        announcement,
+        undefined,
+        req.body.roomPhoto,
+        req.file,
+        maxSeats !== undefined ? Number(maxSeats) : undefined
       );
       return ResponseWrapper.success(res, result, 'Room started successfully');
     } catch (error: any) {
@@ -153,10 +162,20 @@ export default (router: Router) => {
     }
   });
 
-  liveRouter.put('/:id', async (req: any, res: Response) => {
+  liveRouter.put('/:id', upload.single('roomPhoto'), async (req: any, res: Response) => {
     try {
       const { id } = req.params;
-      const { title, announcement, roomType, partyRoomOption, maxSeats, roomTheme, status } = req.body;
+      const { title, announcement, roomType, partyRoomOption, maxSeats, roomTheme, status, removeRoomPhoto } = req.body;
+      let uploadedPhotoId = req.body.roomPhoto;
+      if (req.file) {
+        const cloudinaryService = Container.get(CloudinaryService);
+        const mediaService = Container.get(MediaService);
+        const uploaded = await cloudinaryService.uploadMedia(MediaType.image, [req.file], 'rooms');
+        if (uploaded.length > 0) {
+          const media = await mediaService.createMedia(uploaded[0]);
+          uploadedPhotoId = media._id.toString();
+        }
+      }
       const result = await adminLiveService.updateRoom(id, {
         title,
         announcement,
@@ -164,6 +183,8 @@ export default (router: Router) => {
         partyRoomOption,
         maxSeats: maxSeats !== undefined ? Number(maxSeats) : undefined,
         roomTheme,
+        roomPhoto: uploadedPhotoId,
+        removeRoomPhoto,
         status,
       });
       return ResponseWrapper.success(res, result, 'Room updated successfully');
@@ -172,10 +193,20 @@ export default (router: Router) => {
     }
   });
 
-  liveRouter.put('/update/:channelName', async (req: any, res: Response) => {
+  liveRouter.put('/update/:channelName', upload.single('roomPhoto'), async (req: any, res: Response) => {
     try {
       const { channelName } = req.params;
-      const { title, announcement, roomType, partyRoomOption, maxSeats, roomTheme, status } = req.body;
+      const { title, announcement, roomType, partyRoomOption, maxSeats, roomTheme, status, removeRoomPhoto } = req.body;
+      let uploadedPhotoId = req.body.roomPhoto;
+      if (req.file) {
+        const cloudinaryService = Container.get(CloudinaryService);
+        const mediaService = Container.get(MediaService);
+        const uploaded = await cloudinaryService.uploadMedia(MediaType.image, [req.file], 'rooms');
+        if (uploaded.length > 0) {
+          const media = await mediaService.createMedia(uploaded[0]);
+          uploadedPhotoId = media._id.toString();
+        }
+      }
       const result = await adminLiveService.updateRoom(channelName, {
         title,
         announcement,
@@ -183,6 +214,8 @@ export default (router: Router) => {
         partyRoomOption,
         maxSeats: maxSeats !== undefined ? Number(maxSeats) : undefined,
         roomTheme,
+        roomPhoto: uploadedPhotoId,
+        removeRoomPhoto,
         status,
       });
       return ResponseWrapper.success(res, result, 'Room updated successfully');
@@ -279,6 +312,95 @@ export default (router: Router) => {
         throw new Error('Room not found');
       }
       return ResponseWrapper.success(res, room, 'User unblocked in room successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  liveRouter.post('/unkick', async (req: any, res: Response) => {
+    try {
+      const { channelName, userIdToUnkick } = req.body;
+      if (!channelName || !userIdToUnkick) {
+        throw new Error('channelName and userIdToUnkick are required');
+      }
+      const room = await liveStreamService.unkickUserFromRoom(
+        req.user?.id || 'admin',
+        channelName,
+        userIdToUnkick
+      );
+      return ResponseWrapper.success(res, room, 'User kick restriction removed successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  liveRouter.post('/seat/lock', async (req: any, res: Response) => {
+    try {
+      const { channelName, seatIndex, lock } = req.body;
+      if (!channelName || seatIndex === undefined || lock === undefined) {
+        throw new Error('channelName, seatIndex, and lock are required');
+      }
+      const room = await liveStreamService.lockSeat(
+        req.user?.id || 'admin',
+        channelName,
+        Number(seatIndex),
+        Boolean(lock)
+      );
+      return ResponseWrapper.success(res, room, lock ? 'Seat locked successfully' : 'Seat unlocked successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  liveRouter.post('/seat/mute', async (req: any, res: Response) => {
+    try {
+      const { channelName, seatIndex, mute } = req.body;
+      if (!channelName || seatIndex === undefined || mute === undefined) {
+        throw new Error('channelName, seatIndex, and mute are required');
+      }
+      const room = await liveStreamService.muteSeat(
+        req.user?.id || 'admin',
+        channelName,
+        Number(seatIndex),
+        Boolean(mute)
+      );
+      return ResponseWrapper.success(res, room, mute ? 'Seat muted successfully' : 'Seat unmuted successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  liveRouter.post('/seat/mute-all', async (req: any, res: Response) => {
+    try {
+      const { channelName, mute } = req.body;
+      if (!channelName || mute === undefined) {
+        throw new Error('channelName and mute are required');
+      }
+      const room = await liveStreamService.muteAllSeats(
+        req.user?.id || 'admin',
+        channelName,
+        Boolean(mute)
+      );
+      return ResponseWrapper.success(res, room, mute ? 'All seats muted' : 'All seats unmuted');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  liveRouter.post('/admin', async (req: any, res: Response) => {
+    try {
+      const { channelName, targetUserId, isAdmin } = req.body;
+      if (!channelName || !targetUserId || isAdmin === undefined) {
+        throw new Error('channelName, targetUserId, and isAdmin are required');
+      }
+      const result = await liveStreamService.makeAdmin(
+        req.user?.id || 'admin',
+        channelName,
+        targetUserId,
+        Boolean(isAdmin),
+        true
+      );
+      return ResponseWrapper.success(res, result, 'Room admin updated successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
     }

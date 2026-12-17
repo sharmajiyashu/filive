@@ -84,6 +84,195 @@ export class LiveStreamService {
     );
   }
 
+  private normalizeChannelKey(channelName?: string): string {
+    return (channelName || '').trim().replace(/^(live_|room_)+/, '');
+  }
+
+  private getChannelRoomVariants(channelName?: string): string[] {
+    const raw = (channelName || '').trim();
+    const clean = this.normalizeChannelKey(raw);
+    return Array.from(
+      new Set(
+        [
+          raw,
+          clean,
+          clean ? `live_${clean}` : '',
+          clean ? `room_${clean}` : '',
+          raw ? `live_${raw}` : '',
+          raw ? `room_${raw}` : '',
+        ].filter(Boolean)
+      )
+    );
+  }
+
+  public isUserInRoomSocket(userId: string, channelName: string): boolean {
+    const io = this.getSocketIo();
+    const roomsMap: Map<string, Set<string>> | undefined = io?.sockets?.adapter?.rooms;
+    if (!roomsMap) return false;
+    const userSockets = roomsMap.get(`user_${userId}`);
+    if (!userSockets || userSockets.size === 0) return false;
+
+    const variants = this.getChannelRoomVariants(channelName);
+    for (const sid of userSockets) {
+      for (const variant of variants) {
+        if (roomsMap.get(variant)?.has(sid)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private removeUserSocketsFromRoom(userId: string, channelName: string): void {
+    const io = this.getSocketIo();
+    if (!io) return;
+    const userSockets: Set<string> | undefined = io.sockets?.adapter?.rooms?.get(`user_${userId}`);
+    if (!userSockets || userSockets.size === 0) return;
+
+    const variants = this.getChannelRoomVariants(channelName);
+    for (const sid of userSockets) {
+      const targetSocket = io.sockets?.sockets?.get(sid);
+      if (!targetSocket) continue;
+      for (const variant of variants) {
+        targetSocket.leave(variant);
+      }
+    }
+  }
+
+  /**
+   * Ensures a user is never left active (as viewer or seated occupant) in any
+   * other live room/party room when entering or hosting another room.
+   */
+  public async leaveAllOtherLiveRoomsForUser(
+    userId: string,
+    excludeRoomId?: mongoose.Types.ObjectId | string,
+    excludeChannelName?: string
+  ): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(userId)) return;
+
+    const userObjectId = new mongoose.Types.ObjectId(userId);
+    const excludeClean = this.normalizeChannelKey(excludeChannelName);
+    const excludeIdStr = excludeRoomId ? excludeRoomId.toString() : '';
+
+    const query: any = {
+      status: 'live',
+      $or: [{ viewers: userObjectId }, { 'seats.userId': userObjectId }]
+    };
+    if (excludeIdStr && mongoose.Types.ObjectId.isValid(excludeIdStr)) {
+      query._id = { $ne: new mongoose.Types.ObjectId(excludeIdStr) };
+    }
+
+    const candidateRooms = await Room.find(query);
+    const otherRooms = candidateRooms.filter((r: any) => {
+      if (excludeIdStr && r._id && r._id.toString() === excludeIdStr) return false;
+      if (excludeClean && this.normalizeChannelKey(r.channelName) === excludeClean) return false;
+      return true;
+    });
+
+    if (otherRooms.length === 0) return;
+
+    const userObj = await User.findById(userId)
+      .select('name userId profileImage')
+      .populate('profileImage');
+    const userJson = userObj ? (userObj.toObject ? userObj.toObject() : userObj) as any : null;
+    if (userJson) {
+      userJson.userId = userJson.userId ?? null;
+      userJson.charmRankingDaily = await this.getHostDailyCharmRank(userId);
+    }
+
+    for (const otherRoom of otherRooms) {
+      try {
+        otherRoom.viewers = (otherRoom.viewers || []).filter((id: any) => id.toString() !== userId);
+        otherRoom.viewerCount = otherRoom.viewers.length;
+
+        let seatUpdated = false;
+        const vacatedSeatIndices: number[] = [];
+        if (Array.isArray(otherRoom.seats) && otherRoom.seats.length > 0) {
+          for (const seat of otherRoom.seats) {
+            const sUserId = seat.userId
+              ? ((seat.userId as any)._id ? (seat.userId as any)._id.toString() : seat.userId.toString())
+              : null;
+            if (sUserId && sUserId === userId) {
+              await this.flushSeatMicTime(otherRoom.hostId.toString(), seat);
+              seat.userId = undefined;
+              seat.status = 'open';
+              seat.occupiedAt = undefined;
+              seatUpdated = true;
+              vacatedSeatIndices.push(seat.seatIndex);
+            }
+          }
+        }
+
+        if (seatUpdated) {
+          otherRoom.markModified('seats');
+        }
+
+        try {
+          await otherRoom.save();
+        } catch (_) {
+          await Room.updateOne(
+            { _id: otherRoom._id },
+            {
+              $set: {
+                viewers: otherRoom.viewers,
+                viewerCount: otherRoom.viewerCount,
+                seats: otherRoom.seats
+              }
+            }
+          );
+        }
+
+        this.removeUserSocketsFromRoom(userId, otherRoom.channelName);
+
+        const io = this.getSocketIo();
+        if (io) {
+          const leftPayload = {
+            success: true,
+            type: 'viewer_left',
+            channelName: otherRoom.channelName,
+            roomId: otherRoom.roomId ?? null,
+            room_id: otherRoom.roomId ?? null,
+            user: userJson || userObj,
+            viewerCount: otherRoom.viewerCount,
+            charmRankingDaily: userJson?.charmRankingDaily,
+            totalGiftRevenue: otherRoom.totalGiftRevenue || 0,
+            roomFollowerCount: otherRoom.roomFollowerCount || 0
+          };
+          this.broadcastToRoom(otherRoom.channelName, 'viewer_left', leftPayload);
+          this.broadcastToRoom(otherRoom.channelName, 'room_viewer_left', leftPayload);
+
+          if (seatUpdated) {
+            await otherRoom.populate(this.seatPopulate());
+            const formattedSeats = await this.formatSeats(otherRoom.toObject().seats || []);
+            const roomAdmins = await this.getRoomAdmins(otherRoom.hostId);
+            this.broadcastToRoom(otherRoom.channelName, 'seat_updated', {
+              channelName: otherRoom.channelName,
+              maxSeats: otherRoom.maxSeats || (otherRoom.seats ? otherRoom.seats.length : 0),
+              seats: formattedSeats,
+              roomAdmins,
+              roomAdmin: roomAdmins
+            });
+            for (const vacatedSeatIndex of vacatedSeatIndices) {
+              this.broadcastToRoom(otherRoom.channelName, 'seat_vacated', {
+                channelName: otherRoom.channelName,
+                seatIndex: vacatedSeatIndex,
+                userId
+              });
+            }
+          }
+        }
+
+        AppLogger.info(
+          `[LiveStreamService: leaveAllOtherLiveRoomsForUser] Removed userId=${userId} from previous room=${otherRoom.channelName}, vacatedSeats=${JSON.stringify(vacatedSeatIndices)}`
+        );
+      } catch (err: any) {
+        AppLogger.error(
+          `[LiveStreamService: leaveAllOtherLiveRoomsForUser] Failed cleanup for userId=${userId}, room=${otherRoom?.channelName}: ${err?.message || err}`
+        );
+      }
+    }
+  }
+
   /**
    * Starts a new livestream or party room for a host
    */
@@ -306,6 +495,7 @@ export class LiveStreamService {
       activeStream.token = token;
 
       await activeStream.save();
+      await this.leaveAllOtherLiveRoomsForUser(hostId, activeStream._id, activeStream.channelName);
 
       const populatedStream = await Room.findById(activeStream._id)
         .populate(this.hostPopulate())
@@ -387,6 +577,7 @@ export class LiveStreamService {
       token
     });
     AppLogger.info(`[LiveStreamService: startLiveStream] LiveStream created successfully. streamId=${liveStream._id}, channelName=${channelName}`);
+    await this.leaveAllOtherLiveRoomsForUser(hostId, liveStream._id, liveStream.channelName);
 
     AppLogger.info(`[LiveStreamService: startLiveStream] Populating hostId, profileImage, and theme for return payload`);
     const populatedStream = await Room.findById(liveStream._id)
@@ -1272,6 +1463,45 @@ export class LiveStreamService {
     };
   }
 
+  private assertUserNotBlockedOrKicked(liveStream: any, userId: string): boolean {
+    if (liveStream.blockedUsers && liveStream.blockedUsers.some((id: any) => id.toString() === userId)) {
+      throw new Error('You are blocked and kicked from this room');
+    }
+
+    let prunedExpired = false;
+    const now = Date.now();
+    if (Array.isArray(liveStream.kickedUsers) && liveStream.kickedUsers.length > 0) {
+      const activeKicks: any[] = [];
+      let userKickEntry: any = null;
+      for (const entry of liveStream.kickedUsers) {
+        const expMs = entry?.expiresAt ? new Date(entry.expiresAt).getTime() : 0;
+        if (expMs > now) {
+          activeKicks.push(entry);
+          const entryUid = entry?.userId?._id ? entry.userId._id.toString() : entry?.userId?.toString?.() || '';
+          if (entryUid === userId) {
+            userKickEntry = entry;
+          }
+        } else {
+          prunedExpired = true;
+        }
+      }
+      if (prunedExpired) {
+        liveStream.kickedUsers = activeKicks;
+        liveStream.markModified('kickedUsers');
+      }
+      if (userKickEntry) {
+        const remainingMs = Math.max(0, new Date(userKickEntry.expiresAt).getTime() - now);
+        const totalMins = Math.max(1, Math.ceil(remainingMs / 60000));
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        const timeText = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+        throw new Error(`You were kicked from this room and cannot rejoin for 24 hours (${timeText} remaining)`);
+      }
+    }
+
+    return prunedExpired;
+  }
+
   /**
    * Viewer joins a livestream
    */
@@ -1295,13 +1525,13 @@ export class LiveStreamService {
       throw new Error('Live stream not found or has ended');
     }
 
-    if (liveStream.blockedUsers && liveStream.blockedUsers.some((id: any) => id.toString() === userId)) {
-      throw new Error('You are blocked and kicked from this room');
-    }
+    const prunedKicks = this.assertUserNotBlockedOrKicked(liveStream, userId);
+
+    await this.leaveAllOtherLiveRoomsForUser(userId, liveStream._id, liveStream.channelName);
 
     const userObjectId = new mongoose.Types.ObjectId(userId);
 
-    let shouldSave = false;
+    let shouldSave = prunedKicks;
     const isHost = liveStream.hostId.toString() === userId;
     const isFreshPartyOrEnded = Boolean(
       liveStream.endedAt ||
@@ -2185,9 +2415,14 @@ export class LiveStreamService {
       if (roomObj.hostId) {
         let host = roomObj.hostId.toObject ? roomObj.hostId.toObject() : { ...roomObj.hostId };
         const hostIdStr = host._id ? host._id.toString() : (typeof host === 'string' ? host : '');
-        const wealthCoins = Number(host.wealthCoins ?? host.coins ?? 0);
+        const wealthCoins = Number(host.wealthCoins ?? 0);
         const charmCoins = Number(host.charmCoins ?? 0);
-        const richLevelNum = Math.max(1, Math.floor(Math.sqrt(wealthCoins / 1000)) || 1);
+        const [richInfo, charmInfo] = await Promise.all([
+          this.levelService.getLevelInfoForCoins(wealthCoins, 'rich').catch(() => null),
+          this.levelService.getLevelInfoForCoins(charmCoins, 'charm').catch(() => null),
+        ]);
+        const richLevelNum = typeof richInfo?.currentLevel?.levelNumber === 'number' ? richInfo.currentLevel.levelNumber : 0;
+        const charmLevelNum = typeof charmInfo?.currentLevel?.levelNumber === 'number' ? charmInfo.currentLevel.levelNumber : 0;
         const isOnline = Boolean(host.isOnline);
 
         host.id = host._id || null;
@@ -2205,7 +2440,7 @@ export class LiveStreamService {
         host.level = richLevelNum;
         host.levelNumber = richLevelNum;
         host.wealthLevel = richLevelNum;
-        host.charmLevel = Math.max(1, Math.floor(Math.sqrt(charmCoins / 1000)) || 1);
+        host.charmLevel = charmLevelNum;
         host.isOnline = isOnline;
         host.status = roomObj.status === 'live' ? 'live' : (isOnline ? 'online' : 'offline');
 
@@ -2685,6 +2920,9 @@ export class LiveStreamService {
       return this.leaveSeat(userId, channelName);
     }
 
+    this.assertUserNotBlockedOrKicked(liveStream, userId);
+    await this.leaveAllOtherLiveRoomsForUser(userId, liveStream._id, liveStream.channelName);
+
     const roomSetting = await RoomSetting.findOne({ hostId: liveStream.hostId });
     const maxSeats = liveStream.maxSeats || roomSetting?.maxSeats || (liveStream.seats && liveStream.seats.length > 0 ? liveStream.seats.length : 10);
     if (newSeatIndex >= maxSeats) {
@@ -2779,13 +3017,17 @@ export class LiveStreamService {
 
     let seatVacated = false;
     let vacatedSeatIndex = -1;
+    let resolvedRemovedUserId = userId;
     for (const s of liveStream.seats) {
       const matchSeat = seatIndex !== undefined && seatIndex >= 0 ? s.seatIndex === seatIndex : true;
       const sUserId = s.userId ? (s.userId._id ? s.userId._id.toString() : s.userId.toString()) : null;
       if (matchSeat && sUserId && sUserId === userId) {
+        await this.flushSeatMicTime(liveStream.hostId.toString(), s);
         s.userId = undefined;
         s.status = 'open';
+        s.occupiedAt = undefined;
         vacatedSeatIndex = s.seatIndex;
+        resolvedRemovedUserId = sUserId;
         seatVacated = true;
       }
     }
@@ -2795,11 +3037,14 @@ export class LiveStreamService {
       const s = liveStream.seats.find((seat: any) => seat.seatIndex === seatIndex);
       if (s && s.userId) {
         const removedUserId = s.userId._id ? s.userId._id.toString() : s.userId.toString();
+        await this.flushSeatMicTime(liveStream.hostId.toString(), s);
         s.userId = undefined;
         s.status = 'open';
+        s.occupiedAt = undefined;
         vacatedSeatIndex = s.seatIndex;
         seatVacated = true;
         userId = removedUserId;
+        resolvedRemovedUserId = removedUserId;
       }
     }
 
@@ -2829,8 +3074,16 @@ export class LiveStreamService {
         this.broadcastToRoom(liveStream.channelName, 'seat_vacated', {
           channelName: liveStream.channelName,
           seatIndex: vacatedSeatIndex,
-          userId
+          userId: resolvedRemovedUserId
         });
+        if (resolvedRemovedUserId && requesterId && requesterId !== resolvedRemovedUserId) {
+          io.to(`user_${resolvedRemovedUserId}`).emit('seat_removed', {
+            channelName: liveStream.channelName,
+            seatIndex: vacatedSeatIndex,
+            userId: resolvedRemovedUserId,
+            message: 'You have been removed from the seat'
+          });
+        }
       }
     }
 
@@ -3008,39 +3261,153 @@ export class LiveStreamService {
 
     await this.verifyAdmin(requesterId, liveStream.hostId.toString());
 
+    // Resolve target user by Mongo _id or numeric userId
+    let targetUserDoc: any = null;
+    if (mongoose.Types.ObjectId.isValid(userIdToKick)) {
+      targetUserDoc = await User.findById(userIdToKick)
+        .select('-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins')
+        .populate('profileImage');
+    } else if (!isNaN(Number(userIdToKick))) {
+      targetUserDoc = await User.findOne({ userId: Number(userIdToKick) })
+        .select('-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins')
+        .populate('profileImage');
+    }
+    const resolvedKickId = targetUserDoc ? targetUserDoc._id.toString() : userIdToKick.toString();
+
+    if (resolvedKickId === liveStream.hostId.toString()) {
+      throw new Error('Cannot kick the room host');
+    }
+
     // Remove from seat if they are on one
+    let seatVacated = false;
+    const vacatedSeatIndices: number[] = [];
     if (liveStream.seats) {
-      const seat = liveStream.seats.find((s: any) => s.userId && s.userId.toString() === userIdToKick);
-      if (seat) {
-        seat.userId = undefined;
-        seat.status = 'open';
+      for (const seat of liveStream.seats) {
+        const sUserId = seat.userId
+          ? ((seat.userId as any)._id ? (seat.userId as any)._id.toString() : seat.userId.toString())
+          : null;
+        if (sUserId && sUserId === resolvedKickId) {
+          await this.flushSeatMicTime(liveStream.hostId.toString(), seat);
+          seat.userId = undefined;
+          seat.status = 'open';
+          seat.occupiedAt = undefined;
+          seatVacated = true;
+          vacatedSeatIndices.push(seat.seatIndex);
+        }
+      }
+      if (seatVacated) {
+        liveStream.markModified('seats');
       }
     }
 
     // Remove from viewers
     if (liveStream.viewers) {
-      liveStream.viewers = liveStream.viewers.filter((uid: any) => uid.toString() !== userIdToKick);
+      liveStream.viewers = liveStream.viewers.filter((uid: any) => uid.toString() !== resolvedKickId);
       liveStream.viewerCount = liveStream.viewers.length;
     }
 
-    await liveStream.save();
+    // Record 24-hour kick restriction so user cannot rejoin this room for 24h
+    if (mongoose.Types.ObjectId.isValid(resolvedKickId)) {
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const existingKicks = Array.isArray(liveStream.kickedUsers) ? liveStream.kickedUsers : [];
+      const activeOthers = existingKicks.filter((entry: any) => {
+        const uid = entry?.userId?._id ? entry.userId._id.toString() : entry?.userId?.toString?.() || '';
+        const exp = entry?.expiresAt ? new Date(entry.expiresAt).getTime() : 0;
+        return uid !== resolvedKickId && exp > now.getTime();
+      });
+      activeOthers.push({
+        userId: new mongoose.Types.ObjectId(resolvedKickId),
+        kickedBy: mongoose.Types.ObjectId.isValid(requesterId) ? new mongoose.Types.ObjectId(requesterId) : undefined,
+        kickedAt: now,
+        expiresAt
+      });
+      liveStream.kickedUsers = activeOthers;
+      liveStream.markModified('kickedUsers');
+    }
+
+    try {
+      await liveStream.save();
+    } catch (_) {
+      await Room.updateOne(
+        { _id: liveStream._id },
+        {
+          $set: {
+            seats: liveStream.seats,
+            viewers: liveStream.viewers,
+            viewerCount: liveStream.viewerCount,
+            kickedUsers: liveStream.kickedUsers
+          }
+        }
+      );
+    }
 
     const io = this.getSocketIo();
     if (io) {
       await liveStream.populate(this.seatPopulate());
-      const user = await User.findById(userIdToKick).select('-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins').populate('profileImage');
       const roomAdmins = await this.getRoomAdmins(liveStream.hostId);
       const formattedSeats = await this.formatSeats(liveStream.toObject().seats);
-      this.broadcastToRoom(liveStream.channelName, 'seat_updated', {
+      if (seatVacated) {
+        this.broadcastToRoom(liveStream.channelName, 'seat_updated', {
+          channelName: liveStream.channelName,
+          maxSeats: liveStream.maxSeats || (liveStream.seats ? liveStream.seats.length : 0),
+          seats: formattedSeats,
+          roomAdmins,
+          roomAdmin: roomAdmins
+        });
+        for (const sIdx of vacatedSeatIndices) {
+          this.broadcastToRoom(liveStream.channelName, 'seat_vacated', {
+            channelName: liveStream.channelName,
+            seatIndex: sIdx,
+            userId: resolvedKickId
+          });
+        }
+      }
+      const leftPayload = {
+        success: true,
+        type: 'viewer_left',
         channelName: liveStream.channelName,
-        maxSeats: liveStream.maxSeats || (liveStream.seats ? liveStream.seats.length : 0),
-        seats: formattedSeats,
-        roomAdmins,
-        roomAdmin: roomAdmins
-      });
-      this.broadcastToRoom(liveStream.channelName, 'user_kicked', { userId: userIdToKick, channelName: liveStream.channelName, user });
+        roomId: liveStream.roomId ?? null,
+        room_id: liveStream.roomId ?? null,
+        user: targetUserDoc,
+        viewerCount: liveStream.viewerCount,
+        totalGiftRevenue: liveStream.totalGiftRevenue || 0,
+        roomFollowerCount: liveStream.roomFollowerCount || 0
+      };
+      this.broadcastToRoom(liveStream.channelName, 'viewer_left', leftPayload);
+      this.broadcastToRoom(liveStream.channelName, 'room_viewer_left', leftPayload);
+
+      const kickPayload = {
+        userId: resolvedKickId,
+        channelName: liveStream.channelName,
+        user: targetUserDoc,
+        message: 'You have been kicked from this room and cannot rejoin for 24 hours',
+        durationHours: 24,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+      };
+      this.broadcastToRoom(liveStream.channelName, 'user_kicked', kickPayload);
+      io.to(`user_${resolvedKickId}`).emit('user_kicked', kickPayload);
+      this.removeUserSocketsFromRoom(resolvedKickId, liveStream.channelName);
     }
 
+    return liveStream;
+  }
+
+  public async unkickUserFromRoom(requesterId: string, channelName: string, userIdToUnkick: string) {
+    AppLogger.info(`[LiveStreamService: unkickUserFromRoom] requesterId=${requesterId}, channelName=${channelName}, userIdToUnkick=${userIdToUnkick}`);
+    const liveStream = await this.findRoomByChannelOrAny(channelName, requesterId);
+    if (!liveStream) throw new Error('Active room not found');
+
+    await this.verifyAdmin(requesterId, liveStream.hostId.toString());
+
+    if (Array.isArray(liveStream.kickedUsers)) {
+      liveStream.kickedUsers = liveStream.kickedUsers.filter((entry: any) => {
+        const uid = entry?.userId?._id ? entry.userId._id.toString() : entry?.userId?.toString?.() || '';
+        return uid !== userIdToUnkick;
+      });
+      liveStream.markModified('kickedUsers');
+      await liveStream.save();
+    }
     return liveStream;
   }
 
@@ -3059,7 +3426,7 @@ export class LiveStreamService {
     return { success: true };
   }
 
-  public async makeAdmin(requesterId: string, channelName: string, targetUserId: string | number, isAdmin: boolean) {
+  public async makeAdmin(requesterId: string, channelName: string, targetUserId: string | number, isAdmin: boolean, allowSuperAdmin: boolean = false) {
     AppLogger.info(`[LiveStreamService: makeAdmin] requesterId=${requesterId}, channelName=${channelName}, targetUserId=${targetUserId}, isAdmin=${isAdmin}`);
     // 1. Find the room by channelName
     const activeStream = await this.findRoomByChannelOrAny(channelName, requesterId);
@@ -3067,9 +3434,15 @@ export class LiveStreamService {
 
     const hostId = activeStream.hostId.toString();
 
-    // 2. Verify the requester is the Host (only Host can promote/demote admins)
-    if (requesterId !== hostId) {
-      throw new Error('Unauthorized. Only the Host can make or remove admins');
+    // 2. Verify the requester is the Host or Panel Super-Admin
+    if (!allowSuperAdmin && requesterId !== hostId) {
+      const requestor = mongoose.Types.ObjectId.isValid(requesterId) ? await User.findById(requesterId) : null;
+      const AdminUser = mongoose.models.AdminUser;
+      const panelAdmin = AdminUser && mongoose.Types.ObjectId.isValid(requesterId) ? await AdminUser.findById(requesterId) : null;
+      const isSuper = requestor?.userRole === 'admin' || (requestor as any)?.isAdmin || Boolean(panelAdmin) || requesterId === 'admin' || requesterId === 'system_admin';
+      if (!isSuper) {
+        throw new Error('Unauthorized. Only the Host can make or remove admins');
+      }
     }
 
     // 2. Resolve target user by 10-digit numeric userId or Mongo _id

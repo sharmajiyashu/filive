@@ -708,7 +708,7 @@ export class CallService {
 
     const deducted = await User.findOneAndUpdate(
       { _id: caller._id, coins: { $gte: actualCost } },
-      { $inc: { coins: -actualCost, wealthCoins: actualCost } },
+      { $inc: { coins: -actualCost } },
       { new: true }
     );
 

@@ -758,6 +758,22 @@ export class UserService {
       user.coins = Math.max(0, Number(updateData.coins));
     }
 
+    if (updateData.beans !== undefined && !Number.isNaN(Number(updateData.beans))) {
+      user.beans = Math.max(0, Number(updateData.beans));
+    }
+
+    if (updateData.maritalStatus !== undefined) {
+      user.maritalStatus = typeof updateData.maritalStatus === 'string' ? updateData.maritalStatus.trim() : updateData.maritalStatus;
+    }
+
+    if (updateData.height !== undefined) {
+      user.height = typeof updateData.height === 'string' ? updateData.height.trim() : updateData.height;
+    }
+
+    if (updateData.weight !== undefined) {
+      user.weight = typeof updateData.weight === 'string' ? updateData.weight.trim() : updateData.weight;
+    }
+
     if (updateData.coinSellerCoins !== undefined && !Number.isNaN(Number(updateData.coinSellerCoins))) {
       user.coinSellerCoins = Math.max(0, Number(updateData.coinSellerCoins));
     }
@@ -788,7 +804,19 @@ export class UserService {
     }
 
     if (updateData.isVerified !== undefined) {
-      user.isVerified = updateData.isVerified === true || updateData.isVerified === 'true';
+      const verifiedVal = updateData.isVerified === true || updateData.isVerified === 'true';
+      user.isVerified = verifiedVal;
+      if (updateData.videoVerificationStatus === undefined) {
+        user.videoVerificationStatus = verifiedVal ? 'approved' : 'none';
+      }
+    }
+
+    if (updateData.videoVerificationStatus !== undefined) {
+      const vStatus = String(updateData.videoVerificationStatus).trim() as 'none' | 'pending' | 'approved' | 'rejected';
+      if (['none', 'pending', 'approved', 'rejected'].includes(vStatus)) {
+        user.videoVerificationStatus = vStatus;
+        user.isVerified = vStatus === 'approved';
+      }
     }
 
     if (updateData.isHost !== undefined) {

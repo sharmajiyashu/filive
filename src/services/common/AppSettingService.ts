@@ -44,6 +44,7 @@ export class AppSettingService {
     call_platform_fee_percent: 10,
     gift_commission_percent: 20,
     invite_reward_coins: 2000,
+    recharge_service_min_level: 2,
     deep_link_base_url: 'https://filive.app/invite',
     home_banner_image_url: 'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=1200',
     party_room_banner_image_url: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200',
