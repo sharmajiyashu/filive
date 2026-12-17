@@ -211,6 +211,34 @@ export default (router: Router) => {
         if (payload.gift_commission_percent !== undefined) {
           payload.gift_commission_percent = Number(payload.gift_commission_percent);
         }
+        if (payload.call_platform_fee_percent !== undefined) {
+          const parsedFee = Number(payload.call_platform_fee_percent);
+          if (Number.isFinite(parsedFee)) payload.call_platform_fee_percent = parsedFee;
+        }
+        if (payload.invite_reward_coins !== undefined) {
+          const parsedInvite = Number(payload.invite_reward_coins);
+          if (Number.isFinite(parsedInvite)) payload.invite_reward_coins = parsedInvite;
+        }
+        if (payload.family_creation_charge !== undefined) {
+          const parsedFamily = Number(payload.family_creation_charge);
+          if (Number.isFinite(parsedFamily)) payload.family_creation_charge = parsedFamily;
+        }
+        if (payload.agency_global_commission_rate !== undefined) {
+          const parsedAgencyRate = Number(payload.agency_global_commission_rate);
+          if (Number.isFinite(parsedAgencyRate)) payload.agency_global_commission_rate = parsedAgencyRate;
+        }
+        if (payload.agency_settlement_day !== undefined) {
+          const parsedSettlementDay = Number(payload.agency_settlement_day);
+          if (Number.isFinite(parsedSettlementDay)) payload.agency_settlement_day = parsedSettlementDay;
+        }
+        if (payload.e_day_min_hours !== undefined) {
+          const parsedEDay = Number(payload.e_day_min_hours);
+          if (Number.isFinite(parsedEDay)) payload.e_day_min_hours = parsedEDay;
+        }
+        if (payload.msg91_otp_length !== undefined) {
+          const parsedOtpLen = Number(payload.msg91_otp_length);
+          if (Number.isFinite(parsedOtpLen)) payload.msg91_otp_length = parsedOtpLen;
+        }
         if (payload.recharge_service_min_level !== undefined) {
           const parsedMinLevel = Number(payload.recharge_service_min_level);
           payload.recharge_service_min_level = Number.isFinite(parsedMinLevel)
