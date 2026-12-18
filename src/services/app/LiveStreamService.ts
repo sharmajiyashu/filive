@@ -1512,14 +1512,17 @@ export class LiveStreamService {
       throw new Error('Invalid user ID');
     }
 
-    const { AdminLiveService } = await import('../admin/AdminLiveService');
+    const [{ AdminLiveService }, foundStream] = await Promise.all([
+      Promise.resolve().then(() => import('../admin/AdminLiveService')),
+      this.findRoomByChannelOrAny(channelName, userId),
+    ]);
     const adminLiveService = Container.get(AdminLiveService);
     if (await adminLiveService.isUserLiveBanned(userId)) {
       throw new Error('You are banned from live streaming');
     }
 
     AppLogger.info(`[LiveStreamService: joinLiveStream] Querying stream for channelName=${channelName}, userId=${userId}`);
-    const liveStream = await this.findRoomByChannelOrAny(channelName, userId);
+    const liveStream = foundStream;
     if (!liveStream) {
       AppLogger.warn(`[LiveStreamService: joinLiveStream] Active livestream not found or has ended. channelName=${channelName}`);
       throw new Error('Live stream not found or has ended');
@@ -2373,7 +2376,7 @@ export class LiveStreamService {
       const seatObj = seat?.toObject ? seat.toObject() : { ...seat };
       if (!seatObj?.userId || typeof seatObj.userId !== 'object') return seatObj;
       let seated = seatObj.userId?.toObject ? seatObj.userId.toObject() : { ...seatObj.userId };
-      if (seated._id && (!seated.activeFrame || typeof seated.activeFrame === 'string')) {
+      if (seated._id && (!seated.name || typeof seated.activeFrame === 'string')) {
         const populatedSeated = await User.findById(seated._id)
           .select(HOST_SAFE_SELECT)
           .populate('profileImage')
