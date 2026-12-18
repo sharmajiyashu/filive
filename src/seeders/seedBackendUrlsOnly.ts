@@ -22,20 +22,34 @@ if (cliMongoUri) {
   process.env.MONGODB_URI = cliMongoUri;
 }
 
-const rawBackendUrl =
-  getArgValue('--backend-url') ||
-  process.env.BACKEND_PUBLIC_URL ||
-  process.env.APP_URL ||
-  process.env.BACKEND_URL ||
-  'https://filive.in/backend';
+const DEFAULT_BACKEND_BASE = 'https://filive.in/backend';
+const DEFAULT_WEBSITE_BASE = 'https://filive.in';
 
-const rawWebsiteUrl =
-  getArgValue('--website-url') ||
-  process.env.WEBSITE_PUBLIC_URL ||
-  'https://filive.in';
+function pickNonLegacyUrl(candidates: Array<string | undefined>, fallback: string): string {
+  for (const candidate of candidates) {
+    const cleaned = String(candidate || '').trim().replace(/\/+$/, '');
+    if (cleaned && !/creatamax\.in/i.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return fallback;
+}
 
-const BACKEND_BASE = rawBackendUrl.trim().replace(/\/+$/, '');
-const WEBSITE_BASE = rawWebsiteUrl.trim().replace(/\/+$/, '');
+const BACKEND_BASE = pickNonLegacyUrl(
+  [
+    getArgValue('--backend-url'),
+    process.env.BACKEND_PUBLIC_URL,
+    process.env.APP_URL,
+    process.env.BACKEND_URL,
+  ],
+  DEFAULT_BACKEND_BASE
+);
+
+const WEBSITE_BASE = pickNonLegacyUrl(
+  [getArgValue('--website-url'), process.env.WEBSITE_PUBLIC_URL],
+  DEFAULT_WEBSITE_BASE
+);
+
 const LEGACY_HOST_REGEX = /https?:\/\/[^/\s"']*creatamax\.in/gi;
 const DRY_RUN = process.argv.includes('--dry-run');
 
@@ -81,13 +95,18 @@ async function replaceLegacyUrlsInField(
   fields: string[],
   AppLogger: any
 ): Promise<number> {
-  const regexFilter = { $or: fields.map((f) => ({ [f]: { $regex: 'creatamax\\.in', $options: 'i' } })) };
+  const stringFields = fields.filter((f) => model.schema?.path(f)?.instance === 'String');
+  if (stringFields.length === 0) {
+    return 0;
+  }
+
+  const regexFilter = { $or: stringFields.map((f) => ({ [f]: /creatamax\.in/i })) };
   const docs = await model.find(regexFilter);
   let updatedCount = 0;
 
   for (const doc of docs) {
     let dirty = false;
-    for (const field of fields) {
+    for (const field of stringFields) {
       const current = doc.get(field);
       if (typeof current === 'string') {
         const res = rewriteLegacyString(current, false);
@@ -117,10 +136,7 @@ async function main() {
   const { default: AppSetting } = await import('../models/AppSetting');
   const { default: Media } = await import('../models/Media');
   const { default: Banner } = await import('../models/Banner');
-  const { default: Gift } = await import('../models/Gift');
-  const { default: StoreItem } = await import('../models/StoreItem');
   const { default: Music } = await import('../models/Music');
-  const { default: RoomTheme } = await import('../models/RoomTheme');
 
   try {
     await createDbConnection();
@@ -230,17 +246,14 @@ async function main() {
       }
     }
 
-    // Sweep media/asset collections for any legacy creatamax.in URLs
+    // Sweep String URL fields across Media/Banner/Music (Gift/StoreItem/RoomTheme reference Media via ObjectId)
     const mediaCount = await replaceLegacyUrlsInField(Media, 'Media', ['url'], AppLogger);
-    const bannerCount = await replaceLegacyUrlsInField(Banner, 'Banner', ['image', 'link', 'actionUrl'], AppLogger);
-    const giftCount = await replaceLegacyUrlsInField(Gift, 'Gift', ['image', 'svga'], AppLogger);
-    const storeCount = await replaceLegacyUrlsInField(StoreItem, 'StoreItem', ['image', 'svga'], AppLogger);
+    const bannerCount = await replaceLegacyUrlsInField(Banner, 'Banner', ['redirectUrl', 'route'], AppLogger);
     const musicCount = await replaceLegacyUrlsInField(Music, 'Music', ['url', 'coverImage'], AppLogger);
-    const themeCount = await replaceLegacyUrlsInField(RoomTheme, 'RoomTheme', ['image'], AppLogger);
 
     AppLogger.info(
       `🎉 Backend URLs Seeder finished! Updated ${canonicalSettings.length} canonical settings, ${extraSettingsUpdated} extra AppSettings, and ${
-        mediaCount + bannerCount + giftCount + storeCount + musicCount + themeCount
+        mediaCount + bannerCount + musicCount
       } asset documents.`
     );
     process.exit(0);

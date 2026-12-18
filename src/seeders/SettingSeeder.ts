@@ -8,12 +8,25 @@ import {
   DEFAULT_LEGAL_EFFECTIVE_DATE,
 } from '../constants/legalDocuments';
 
-export async function seedSettings() {
-  try {
-    const backendBase = (process.env.BACKEND_PUBLIC_URL || process.env.APP_URL || process.env.BACKEND_URL || 'https://filive.in/backend')
-      .trim()
-      .replace(/\/+$/, '');
-    const settings = [
+function getDefaultAppSettings() {
+  const rawEnvBase =
+    process.env.BACKEND_PUBLIC_URL ||
+    process.env.APP_URL ||
+    process.env.BACKEND_URL ||
+    '';
+  const backendBase =
+    rawEnvBase && !/creatamax\.in/i.test(rawEnvBase)
+      ? rawEnvBase.trim().replace(/\/+$/, '')
+      : 'https://filive.in/backend';
+  const nekpayNotifyEnv =
+    process.env.NEKPAY_NOTIFY_URL && !/creatamax\.in/i.test(process.env.NEKPAY_NOTIFY_URL)
+      ? process.env.NEKPAY_NOTIFY_URL.trim()
+      : '';
+  const nekpayPageEnv =
+    process.env.NEKPAY_PAGE_URL && !/creatamax\.in/i.test(process.env.NEKPAY_PAGE_URL)
+      ? process.env.NEKPAY_PAGE_URL.trim()
+      : '';
+  return [
       { key: 'family_creation_charge', value: 3000, description: 'Cost to create a family in coins' },
       { key: 'app_name', value: 'Filive', description: 'Application name' },
       { key: 'coin_to_bean_rate', value: 1, description: 'Coin to Bean exchange rate for Self conversion (1 Bean = X Coins)' },
@@ -138,8 +151,8 @@ export async function seedSettings() {
       { key: 'payment_gateway_nekpay_test_merchant_id', value: process.env.NEKPAY_TEST_MCH_ID || '999100111', description: 'NEKpay Test Merchant ID' },
       { key: 'payment_gateway_nekpay_test_secret_key', value: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07', description: 'NEKpay Test Pay-in Secret Key' },
       { key: 'payment_gateway_nekpay_test_pay_type', value: process.env.NEKPAY_TEST_PAY_TYPE || '151', description: 'NEKpay Test Channel Code (pay_type)' },
-      { key: 'payment_gateway_nekpay_notify_url', value: process.env.NEKPAY_NOTIFY_URL || `${backendBase}/v1/api/app/coins/nekpay/callback`, description: 'NEKpay Webhook Notification Callback URL' },
-      { key: 'payment_gateway_nekpay_page_url', value: process.env.NEKPAY_PAGE_URL || `${backendBase}/v1/api/app/coins/nekpay/return`, description: 'NEKpay Frontend Return Redirect URL' },
+      { key: 'payment_gateway_nekpay_notify_url', value: nekpayNotifyEnv || `${backendBase}/v1/api/app/coins/nekpay/callback`, description: 'NEKpay Webhook Notification Callback URL' },
+      { key: 'payment_gateway_nekpay_page_url', value: nekpayPageEnv || `${backendBase}/v1/api/app/coins/nekpay/return`, description: 'NEKpay Frontend Return Redirect URL' },
       { key: 'payment_gateway_nekpay_callback_ip', value: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232', description: 'NEKpay Expected Callback Server IP' },
       { key: 'payment_gateway_nekpay_verify_callback_ip', value: false, description: 'Strictly enforce NEKpay callback source IP verification' },
       { key: 'payment_gateway_nekpay_country_configs', value: [], description: 'Optional per-country NEKpay channel (pay_type), currency, and merchant overrides' },
@@ -198,8 +211,12 @@ export async function seedSettings() {
       { key: 'app_store_url', value: '', description: 'Apple App Store download URL shown on website' },
       { key: 'appgallery_url', value: '', description: 'Huawei AppGallery download URL shown on website' },
       { key: 'contact_us_address', value: 'Filive Office, Flat No. 18, Filive Office Road, Near Main Market, Godda, Jharkhand – 814133, India.', description: 'Official registered physical address' },
-    ];
+  ];
+}
 
+export async function seedSettings() {
+  try {
+    const settings = getDefaultAppSettings();
     for (const setting of settings) {
       await AppSetting.findOneAndUpdate(
         { key: setting.key },
@@ -210,5 +227,23 @@ export async function seedSettings() {
     AppLogger.info('✅ App settings seeded');
   } catch (error) {
     AppLogger.error('❌ Error seeding app settings:', error);
+  }
+}
+
+/** Insert only AppSetting keys that do not exist yet; never overwrites production values. */
+export async function seedMissingSettings() {
+  try {
+    const settings = getDefaultAppSettings();
+    let insertedCount = 0;
+    for (const setting of settings) {
+      const existing = await AppSetting.findOne({ key: setting.key }).select('_id');
+      if (!existing) {
+        await AppSetting.create(setting);
+        insertedCount += 1;
+      }
+    }
+    AppLogger.info(`✅ Missing AppSettings check complete: inserted ${insertedCount} new key(s)`);
+  } catch (error) {
+    AppLogger.error('❌ Error seeding missing app settings:', error);
   }
 }

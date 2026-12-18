@@ -2417,14 +2417,18 @@ export class CoinService {
   }
 
   private getPublicBackendBaseUrl(): string {
-    return (
-      process.env.BACKEND_PUBLIC_URL ||
-      process.env.APP_URL ||
-      process.env.BACKEND_URL ||
-      'https://filive.in/backend'
-    )
-      .trim()
-      .replace(/\/+$/, '');
+    const candidates = [
+      process.env.BACKEND_PUBLIC_URL,
+      process.env.APP_URL,
+      process.env.BACKEND_URL,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = String(candidate || '').trim().replace(/\/+$/, '');
+      if (cleaned && !/creatamax\.in/i.test(cleaned)) {
+        return cleaned;
+      }
+    }
+    return 'https://filive.in/backend';
   }
 
   private normalizePublicBackendUrl(rawUrl: any, fallbackPath: string): string {

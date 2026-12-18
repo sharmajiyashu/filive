@@ -312,23 +312,25 @@ export const DEFAULT_LEVEL_DEFINITIONS: LevelSeedDef[] = [
   },
 ];
 
-export async function seedLevels() {
+async function seedLevelsInternal(missingOnly = false) {
   try {
     const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'levels');
     if (!fs.existsSync(uploadDir)) {
       fs.mkdirSync(uploadDir, { recursive: true });
     }
 
-    // 1. Clean up invalid / legacy levels (e.g. leftover 2, 3, 4 that cause corrupt ranges in admin & app)
-    const validRichNumbers = DEFAULT_LEVEL_DEFINITIONS.filter(d => d.type === 'rich').map(d => d.levelNumber);
-    const validCharmNumbers = DEFAULT_LEVEL_DEFINITIONS.filter(d => d.type === 'charm').map(d => d.levelNumber);
-    await Level.deleteMany({
-      $or: [
-        { type: 'rich', levelNumber: { $nin: validRichNumbers } },
-        { type: 'charm', levelNumber: { $nin: validCharmNumbers } },
-        { type: { $nin: ['rich', 'charm'] } },
-      ],
-    });
+    if (!missingOnly) {
+      // Clean up invalid / legacy levels only during explicit full reseed
+      const validRichNumbers = DEFAULT_LEVEL_DEFINITIONS.filter(d => d.type === 'rich').map(d => d.levelNumber);
+      const validCharmNumbers = DEFAULT_LEVEL_DEFINITIONS.filter(d => d.type === 'charm').map(d => d.levelNumber);
+      await Level.deleteMany({
+        $or: [
+          { type: 'rich', levelNumber: { $nin: validRichNumbers } },
+          { type: 'charm', levelNumber: { $nin: validCharmNumbers } },
+          { type: { $nin: ['rich', 'charm'] } },
+        ],
+      });
+    }
 
     if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
       cloudinary.config({
@@ -338,9 +340,21 @@ export async function seedLevels() {
       });
     }
 
-    const baseUrl = (process.env.BACKEND_PUBLIC_URL || process.env.APP_URL || process.env.BACKEND_URL || 'https://filive.in/backend').replace(/\/$/, '');
+    const rawBase = process.env.BACKEND_PUBLIC_URL || process.env.APP_URL || process.env.BACKEND_URL || '';
+    const baseUrl = (rawBase && !/creatamax\.in/i.test(rawBase) ? rawBase : 'https://filive.in/backend').replace(/\/$/, '');
+
+    let insertedCount = 0;
+    let skippedCount = 0;
 
     for (const lvl of DEFAULT_LEVEL_DEFINITIONS) {
+      if (missingOnly) {
+        const existing = await Level.findOne({ levelNumber: lvl.levelNumber, type: lvl.type }).select('_id');
+        if (existing) {
+          skippedCount += 1;
+          continue;
+        }
+      }
+
       const filename = lvl.iconFilename;
       const filePath = path.join(uploadDir, filename);
 
@@ -399,10 +413,24 @@ export async function seedLevels() {
         levelData,
         { upsert: true, new: true }
       );
+      insertedCount += 1;
     }
 
-    AppLogger.info('✅ Rich and Charm Levels seeded successfully with real dynamic icons');
+    AppLogger.info(
+      missingOnly
+        ? `✅ Missing levels check complete: inserted ${insertedCount}, skipped ${skippedCount} existing`
+        : '✅ Rich and Charm Levels seeded successfully with real dynamic icons'
+    );
   } catch (error) {
     AppLogger.error('❌ Error seeding levels:', error);
   }
+}
+
+export async function seedLevels() {
+  return seedLevelsInternal(false);
+}
+
+/** Insert only missing default levels without deleting or modifying existing production levels. */
+export async function seedMissingLevels() {
+  return seedLevelsInternal(true);
 }
