@@ -338,7 +338,7 @@ export async function seedLevels() {
       });
     }
 
-    const baseUrl = (process.env.APP_URL || process.env.BACKEND_URL || 'https://filiva-node.creatamax.in').replace(/\/$/, '');
+    const baseUrl = (process.env.BACKEND_PUBLIC_URL || process.env.APP_URL || process.env.BACKEND_URL || 'https://filive.in/backend').replace(/\/$/, '');
 
     for (const lvl of DEFAULT_LEVEL_DEFINITIONS) {
       const filename = lvl.iconFilename;

@@ -67,6 +67,11 @@ export default (router: Router) => {
       const enquiryEmail = settings.website_enquiry_email || 'filive@gmail.com';
       const rechargeEnabled = settings.website_recharge_enabled !== false;
       const notificationsEnabled = settings.website_contact_notifications_enabled !== false;
+      const playStoreUrl =
+        settings.play_store_url ??
+        'https://play.google.com/store/apps/details?id=com.app.filive&pcampaignid=web_share';
+      const appStoreUrl = settings.app_store_url ?? '';
+      const appgalleryUrl = settings.appgallery_url ?? '';
 
       return ResponseWrapper.success(
         res,
@@ -76,6 +81,9 @@ export default (router: Router) => {
             website_permission_emails: allowedEmails,
             website_recharge_enabled: rechargeEnabled,
             website_contact_notifications_enabled: notificationsEnabled,
+            play_store_url: playStoreUrl,
+            app_store_url: appStoreUrl,
+            appgallery_url: appgalleryUrl,
           },
           currentUser: {
             email: userEmail,
@@ -120,7 +128,24 @@ export default (router: Router) => {
         website_recharge_enabled,
         website_contact_notifications_enabled,
         website_permission_emails,
+        play_store_url,
+        app_store_url,
+        appgallery_url,
       } = req.body;
+
+      const storeLinks: Array<[string, any]> = [
+        ['play_store_url', play_store_url],
+        ['app_store_url', app_store_url],
+        ['appgallery_url', appgallery_url],
+      ];
+      for (const [key, rawVal] of storeLinks) {
+        if (rawVal === undefined) continue;
+        const trimmed = String(rawVal).trim();
+        if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+          return ResponseWrapper.error(res, new Error(`${key} must start with http:// or https://`), 400);
+        }
+        await appSettingService.updateSetting(key, trimmed);
+      }
 
       if (website_enquiry_email !== undefined) {
         const cleanEmail = String(website_enquiry_email).trim().toLowerCase();
@@ -168,6 +193,9 @@ export default (router: Router) => {
           website_recharge_enabled: updated.website_recharge_enabled !== false,
           website_contact_notifications_enabled:
             updated.website_contact_notifications_enabled !== false,
+          play_store_url: updated.play_store_url ?? '',
+          app_store_url: updated.app_store_url ?? '',
+          appgallery_url: updated.appgallery_url ?? '',
         },
         'Website settings updated successfully'
       );

@@ -10,6 +10,8 @@
     "seed:user-country": "ts-node ./src/seeders/seedUserCountryFromMobile.ts",
     "seed:user-country:prod": "node ./dist/seeders/seedUserCountryFromMobile.js",
     "seed:legal": "ts-node ./src/seeders/seedLegalOnly.ts",
+    "seed:urls": "ts-node ./src/seeders/seedBackendUrlsOnly.ts",
+    "seed:urls:prod": "node ./dist/seeders/seedBackendUrlsOnly.js",
     "seed:vip": "ts-node ./src/seeders/seedVipOnly.ts",
     "seed:profile": "ts-node ./src/seeders/profileOptionsSeeder.ts",
     "test": "echo \"Error: no test specified\" && exit 1",

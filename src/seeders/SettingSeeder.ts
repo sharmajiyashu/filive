@@ -10,6 +10,9 @@ import {
 
 export async function seedSettings() {
   try {
+    const backendBase = (process.env.BACKEND_PUBLIC_URL || process.env.APP_URL || process.env.BACKEND_URL || 'https://filive.in/backend')
+      .trim()
+      .replace(/\/+$/, '');
     const settings = [
       { key: 'family_creation_charge', value: 3000, description: 'Cost to create a family in coins' },
       { key: 'app_name', value: 'Filive', description: 'Application name' },
@@ -91,7 +94,7 @@ export async function seedSettings() {
       },
       {
         key: 'deep_link_base_url',
-        value: 'https://filive.app/invite',
+        value: 'https://filive.in/invite',
         description: 'Base URL for invitation deep links'
       },
       {
@@ -115,7 +118,7 @@ export async function seedSettings() {
       { key: 'payment_gateway_cashfree_app_id', value: process.env.CASHFREE_APP_ID || '', description: 'Cashfree App / Client ID' },
       { key: 'payment_gateway_cashfree_secret_key', value: process.env.CASHFREE_SECRET_KEY || '', description: 'Cashfree Secret Key' },
       { key: 'payment_gateway_cashfree_api_version', value: process.env.CASHFREE_API_VERSION || '2023-08-01', description: 'Cashfree PG API Version' },
-      { key: 'payment_gateway_cashfree_notify_url', value: 'https://filive.in/api/v1/api/app/coins/cashfree/callback', description: 'Cashfree Webhook Notification Callback URL' },
+      { key: 'payment_gateway_cashfree_notify_url', value: `${backendBase}/v1/api/app/coins/cashfree/callback`, description: 'Cashfree Webhook Notification Callback URL' },
 
       // PandaPay Gateway Seed
       { key: 'payment_gateway_pandapay_enabled', value: false, description: 'PandaPay gateway toggle status' },
@@ -123,7 +126,7 @@ export async function seedSettings() {
       { key: 'payment_gateway_pandapay_merchant_id', value: 'm_6ae9d055c1172ea450cd1507', description: 'PandaPay Merchant ID' },
       { key: 'payment_gateway_pandapay_secret_key', value: 'sk_3235a3fe02192c28a4fb9c5bfdc75dd0bb9a26c2b02a16e4113038f9da5f7913', description: 'PandaPay Pay-in Secret Key' },
       { key: 'payment_gateway_pandapay_trade_type', value: 'upi', description: 'PandaPay Trade Type' },
-      { key: 'payment_gateway_pandapay_notify_url', value: 'https://filive.in/api/v1/api/app/coins/pandapay/callback', description: 'PandaPay Webhook Notification Callback URL' },
+      { key: 'payment_gateway_pandapay_notify_url', value: `${backendBase}/v1/api/app/coins/pandapay/callback`, description: 'PandaPay Webhook Notification Callback URL' },
 
       // NEKpay Gateway Seed
       { key: 'payment_gateway_nekpay_enabled', value: true, description: 'NEKpay gateway toggle status' },
@@ -135,8 +138,8 @@ export async function seedSettings() {
       { key: 'payment_gateway_nekpay_test_merchant_id', value: process.env.NEKPAY_TEST_MCH_ID || '999100111', description: 'NEKpay Test Merchant ID' },
       { key: 'payment_gateway_nekpay_test_secret_key', value: process.env.NEKPAY_TEST_SECRET_KEY || '741dc77231d8466aaa352c5ddb52bd07', description: 'NEKpay Test Pay-in Secret Key' },
       { key: 'payment_gateway_nekpay_test_pay_type', value: process.env.NEKPAY_TEST_PAY_TYPE || '151', description: 'NEKpay Test Channel Code (pay_type)' },
-      { key: 'payment_gateway_nekpay_notify_url', value: process.env.NEKPAY_NOTIFY_URL || 'https://filive.in/api/v1/api/app/coins/nekpay/callback', description: 'NEKpay Webhook Notification Callback URL' },
-      { key: 'payment_gateway_nekpay_page_url', value: process.env.NEKPAY_PAGE_URL || 'https://filive.in/api/v1/api/app/coins/nekpay/return', description: 'NEKpay Frontend Return Redirect URL' },
+      { key: 'payment_gateway_nekpay_notify_url', value: process.env.NEKPAY_NOTIFY_URL || `${backendBase}/v1/api/app/coins/nekpay/callback`, description: 'NEKpay Webhook Notification Callback URL' },
+      { key: 'payment_gateway_nekpay_page_url', value: process.env.NEKPAY_PAGE_URL || `${backendBase}/v1/api/app/coins/nekpay/return`, description: 'NEKpay Frontend Return Redirect URL' },
       { key: 'payment_gateway_nekpay_callback_ip', value: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232', description: 'NEKpay Expected Callback Server IP' },
       { key: 'payment_gateway_nekpay_verify_callback_ip', value: false, description: 'Strictly enforce NEKpay callback source IP verification' },
       { key: 'payment_gateway_nekpay_country_configs', value: [], description: 'Optional per-country NEKpay channel (pay_type), currency, and merchant overrides' },
@@ -191,6 +194,9 @@ export async function seedSettings() {
 
       { key: 'contact_us_email', value: 'support@filive.in', description: 'Official support and grievance contact email' },
       { key: 'official_website_url', value: 'https://filive.in', description: 'Official web address' },
+      { key: 'play_store_url', value: 'https://play.google.com/store/apps/details?id=com.app.filive&pcampaignid=web_share', description: 'Google Play Store download URL shown on website' },
+      { key: 'app_store_url', value: '', description: 'Apple App Store download URL shown on website' },
+      { key: 'appgallery_url', value: '', description: 'Huawei AppGallery download URL shown on website' },
       { key: 'contact_us_address', value: 'Filive Office, Flat No. 18, Filive Office Road, Near Main Market, Godda, Jharkhand – 814133, India.', description: 'Official registered physical address' },
     ];
 

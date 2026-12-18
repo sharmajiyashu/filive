@@ -651,6 +651,36 @@ export default (router: Router) => {
     }
   });
 
+  const DEFAULT_PLAY_STORE_URL =
+    'https://play.google.com/store/apps/details?id=com.app.filive&pcampaignid=web_share';
+
+  const buildDownloadLinksPayload = (settings: Record<string, any>) => ({
+    play_store_url:
+      settings.play_store_url !== undefined
+        ? String(settings.play_store_url || '').trim()
+        : DEFAULT_PLAY_STORE_URL,
+    app_store_url: String(settings.app_store_url || '').trim(),
+    appgallery_url: String(settings.appgallery_url || '').trim(),
+  });
+
+  /**
+   * GET /v1/api/web/download-links
+   * Public endpoint returning app store / play store download URLs for the website
+   */
+  router.get('/download-links', async (req: Request, res: Response) => {
+    try {
+      const appSettingService = Container.get(AppSettingService);
+      const settings = await appSettingService.getSettings();
+      return ResponseWrapper.success(
+        res,
+        buildDownloadLinksPayload(settings),
+        'Download links fetched successfully'
+      );
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
   /**
    * GET /v1/api/web/legal
    * Get dynamic legal documents (Privacy Policy, User Agreement) for public website
@@ -659,6 +689,7 @@ export default (router: Router) => {
     try {
       const appSettingService = Container.get(AppSettingService);
       const settings = await appSettingService.getSettings();
+      const downloadLinks = buildDownloadLinksPayload(settings);
       return ResponseWrapper.success(
         res,
         {
@@ -682,6 +713,7 @@ export default (router: Router) => {
           contact_us_email: settings.contact_us_email || 'support@filive.in',
           contact_us_phone: settings.contact_us_phone || '',
           contact_us_address: settings.contact_us_address || '',
+          ...downloadLinks,
         },
         'Website legal policies fetched successfully'
       );

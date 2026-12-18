@@ -2417,7 +2417,14 @@ export class CoinService {
   }
 
   private getPublicBackendBaseUrl(): string {
-    return (process.env.APP_URL || 'https://filive.in/api').trim().replace(/\/+$/, '');
+    return (
+      process.env.BACKEND_PUBLIC_URL ||
+      process.env.APP_URL ||
+      process.env.BACKEND_URL ||
+      'https://filive.in/backend'
+    )
+      .trim()
+      .replace(/\/+$/, '');
   }
 
   private normalizePublicBackendUrl(rawUrl: any, fallbackPath: string): string {
@@ -2426,8 +2433,8 @@ export class CoinService {
     if (!cleaned) {
       return `${base}${fallbackPath}`;
     }
-    if (/filiva-node\.creatamax\.in/i.test(cleaned)) {
-      return cleaned.replace(/^https?:\/\/filiva-node\.creatamax\.in/i, base);
+    if (/creatamax\.in/i.test(cleaned)) {
+      return cleaned.replace(/^https?:\/\/[^/]*creatamax\.in/i, base);
     }
     return cleaned;
   }

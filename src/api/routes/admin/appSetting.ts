@@ -118,6 +118,9 @@ export default (router: Router) => {
           'social_telegram_url',
           'social_whatsapp_url',
           'social_tiktok_url',
+          'play_store_url',
+          'app_store_url',
+          'appgallery_url',
         ];
         const isValidHttpUrl = (value: string) => {
           try {
@@ -380,7 +383,7 @@ export default (router: Router) => {
       const deepLinkBaseUrl = await appSettingService.getSettingValue('deep_link_base_url');
       return ResponseWrapper.success(res, {
         invite_reward_coins: Number(inviteRewardCoins || 2000),
-        deep_link_base_url: deepLinkBaseUrl || 'https://filive.app/invite'
+        deep_link_base_url: deepLinkBaseUrl || 'https://filive.in/invite'
       }, 'Invite reward settings fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -405,7 +408,7 @@ export default (router: Router) => {
    *                 example: 2000
    *               deep_link_base_url:
    *                 type: string
-   *                 example: https://filive.app/invite
+   *                 example: https://filive.in/invite
    *     responses:
    *       200:
    *         description: Invite reward settings updated successfully

@@ -27,7 +27,7 @@ export async function ensureUserReferralCode(user: any): Promise<{ referralCode:
 
 export async function getReferralDeepLink(referralCode: string): Promise<string> {
   const setting = await AppSetting.findOne({ key: 'deep_link_base_url' });
-  const baseUrl = setting?.value || 'https://filive.app/invite';
+  const baseUrl = setting?.value || 'https://filive.in/invite';
   const cleanBaseUrl = String(baseUrl).trim();
   const separator = cleanBaseUrl.includes('?') ? '&' : '?';
   return `${cleanBaseUrl}${separator}referralCode=${referralCode}`;
