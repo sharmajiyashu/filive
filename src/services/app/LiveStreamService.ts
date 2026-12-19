@@ -403,7 +403,23 @@ export class LiveStreamService {
       activeStream.status = 'live';
       activeStream.roomType = normalizedRoomType;
       activeStream.partyRoomOption = normalizedPartyOption;
-      if (wasLive && activeStream.startedAt) {
+      const hasActivePartyParticipants =
+        normalizedRoomType === 'party_room' &&
+        wasLive &&
+        (
+          (Array.isArray(activeStream.seats) &&
+            activeStream.seats.some(
+              (s: any) =>
+                s &&
+                s.status === 'occupied' &&
+                s.userId &&
+                s.userId.toString() !== hostId
+            )) ||
+          (Array.isArray(activeStream.viewers) &&
+            activeStream.viewers.some((v: any) => v && v.toString() !== hostId))
+        );
+
+      if (wasLive && activeStream.startedAt && !hasActivePartyParticipants) {
         const previousDuration = Math.max(0, Math.round((Date.now() - activeStream.startedAt.getTime()) / 1000));
         const previousMicSessions = (activeStream.seats || [])
           .filter(seat => seat.userId)
@@ -428,12 +444,17 @@ export class LiveStreamService {
         }
       }
 
-      activeStream.viewers = [];
-      activeStream.viewerCount = 0;
-      activeStream.joinedUsers = [];
-      activeStream.startedAt = new Date();
-      activeStream.endedAt = undefined;
-      activeStream.totalGiftRevenue = 0;
+      if (!hasActivePartyParticipants) {
+        activeStream.viewers = [];
+        activeStream.viewerCount = 0;
+        activeStream.joinedUsers = [];
+        activeStream.startedAt = new Date();
+        activeStream.endedAt = undefined;
+        activeStream.totalGiftRevenue = 0;
+      } else {
+        activeStream.endedAt = undefined;
+        if (!activeStream.startedAt) activeStream.startedAt = new Date();
+      }
       let settingsUpdated = false;
       if (resolvedRoomPhotoId) {
         roomSetting.roomPhoto = resolvedRoomPhotoId;
@@ -461,30 +482,56 @@ export class LiveStreamService {
         settingsUpdated = true;
         let existingSeats = activeStream.seats || [];
         let newSeats: any[] = [];
-        for (let i = 0; i < effectiveMaxSeats; i++) {
-          if (i === 0) {
-            newSeats.push({
-              seatIndex: 0,
-              userId: new mongoose.Types.ObjectId(hostId),
-              status: 'occupied',
-              isMuted: false,
-              occupiedAt: new Date()
-            });
-          } else {
-            const oldSeat = existingSeats.find(s => s.seatIndex === i);
+        if (hasActivePartyParticipants) {
+          // Preserve all active occupants when host re-enters an active party room
+          const hostAlreadySeated = existingSeats.some(
+            (s: any) => s && s.status === 'occupied' && s.userId && s.userId.toString() === hostId
+          );
+          for (let i = 0; i < effectiveMaxSeats; i++) {
+            const oldSeat = existingSeats.find((s: any) => s.seatIndex === i);
             if (oldSeat) {
-              if (oldSeat.status === 'occupied') {
-                oldSeat.status = 'open';
-                oldSeat.userId = undefined;
-                oldSeat.occupiedAt = undefined;
-              }
               newSeats.push(oldSeat);
             } else {
               newSeats.push({ seatIndex: i, status: 'open', isMuted: roomSetting.muteAllSeats || false });
             }
           }
+          if (!hostAlreadySeated) {
+            const openSeat = newSeats.find((s: any) => s.seatIndex === 0 && s.status === 'open')
+              || newSeats.find((s: any) => s.status === 'open');
+            if (openSeat) {
+              openSeat.userId = new mongoose.Types.ObjectId(hostId);
+              openSeat.status = 'occupied';
+              openSeat.isMuted = false;
+              openSeat.occupiedAt = new Date();
+            }
+          }
+        } else {
+          for (let i = 0; i < effectiveMaxSeats; i++) {
+            if (i === 0) {
+              newSeats.push({
+                seatIndex: 0,
+                userId: new mongoose.Types.ObjectId(hostId),
+                status: 'occupied',
+                isMuted: false,
+                occupiedAt: new Date()
+              });
+            } else {
+              const oldSeat = existingSeats.find(s => s.seatIndex === i);
+              if (oldSeat) {
+                if (oldSeat.status === 'occupied') {
+                  oldSeat.status = 'open';
+                  oldSeat.userId = undefined;
+                  oldSeat.occupiedAt = undefined;
+                }
+                newSeats.push(oldSeat);
+              } else {
+                newSeats.push({ seatIndex: i, status: 'open', isMuted: roomSetting.muteAllSeats || false });
+              }
+            }
+          }
         }
         activeStream.seats = newSeats;
+        await this.reconcileLiveViewers(activeStream, hostId);
       } else {
         // Livestream must not carry party seats
         activeStream.seats = [];
@@ -975,7 +1022,9 @@ export class LiveStreamService {
       if (!idStr || !mongoose.Types.ObjectId.isValid(idStr) || seen.has(idStr)) return;
 
       if (!forceKeep && hasSocketServer) {
-        const hasActiveSocket = (roomsMap!.get(`user_${idStr}`)?.size || 0) > 0;
+        const hasActiveSocket =
+          (roomsMap!.get(`user_${idStr}`)?.size || 0) > 0 ||
+          this.isUserInRoomSocket(idStr, liveStream.channelName || '');
         const isSeated = seatedIds.has(idStr);
         if (!hasActiveSocket && !isSeated) {
           return;
@@ -989,6 +1038,11 @@ export class LiveStreamService {
     for (const v of prevList) {
       const vid = v?._id ? v._id.toString() : v?.toString?.() || '';
       addIfValid(v, Boolean(includeUserId && vid === includeUserId));
+    }
+
+    // Always ensure every currently seated user is included in viewers/audience list
+    for (const sid of seatedIds) {
+      addIfValid(sid, true);
     }
 
     if (includeUserId) {
@@ -1145,7 +1199,18 @@ export class LiveStreamService {
       }
     }
 
-    // 3. Fallback: if not found by channel, but hostId or requesterId is provided
+    // 3. Fallback: if channelName is a numeric roomId, find by roomId
+    if (!room && clean && /^\d+$/.test(clean)) {
+      const numericRoomId = Number(clean);
+      if (!isNaN(numericRoomId) && numericRoomId > 0) {
+        room = await Room.findOne({ roomId: numericRoomId, status: 'live' });
+        if (!room) {
+          room = await Room.findOne({ roomId: numericRoomId }).sort({ createdAt: -1 });
+        }
+      }
+    }
+
+    // 4. Fallback: if not found by channel or roomId, but hostId or requesterId is provided
     if (!room && requesterOrHostId && mongoose.Types.ObjectId.isValid(requesterOrHostId)) {
       room = await Room.findOne({
         hostId: new mongoose.Types.ObjectId(requesterOrHostId),
@@ -1345,31 +1410,45 @@ export class LiveStreamService {
     AppLogger.info(`[LiveStreamService: endLiveStream] Statistics calculated: ${JSON.stringify(summary)}. Updating status to 'ended'.`);
 
     const micSessions: { userId: string; seconds: number }[] = [];
+    const vacatedHostSeatIndices: number[] = [];
+    const isPartyRoom = liveStream.roomType === 'party_room';
     (liveStream.seats || []).forEach(seat => {
       if (!seat.userId) return;
+      const sUid = seat.userId.toString();
+      if (isPartyRoom && sUid !== hostId) {
+        // Keep other party room seated occupants untouched when host exits
+        return;
+      }
       let seconds = 0;
       if (seat.occupiedAt) {
         seconds = Math.max(0, Math.round((endedAt.getTime() - new Date(seat.occupiedAt).getTime()) / 1000));
       }
-      micSessions.push({ userId: seat.userId.toString(), seconds });
-      if (seat.userId.toString() === hostId) {
+      micSessions.push({ userId: sUid, seconds });
+      if (sUid === hostId) {
         seat.status = 'open';
         seat.userId = undefined;
+        vacatedHostSeatIndices.push(seat.seatIndex);
       }
       seat.occupiedAt = undefined;
     });
 
-    if (liveStream.roomType === 'party_room') {
-      liveStream.status = 'live'; // Party rooms are 24/7 persistent
+    if (isPartyRoom) {
+      liveStream.status = 'live'; // Party rooms stay live even when host exits
       liveStream.endedAt = endedAt;
       liveStream.duration = duration;
-      liveStream.startedAt = new Date(); // Next session starts clean
-      liveStream.commentCount = 0;
-      liveStream.joinedUsers = [];
-      liveStream.totalGiftRevenue = 0;
-      liveStream.viewers = [];
-      liveStream.viewerCount = 0;
-      liveStream.currentMusic = null;
+      liveStream.viewers = (liveStream.viewers || []).filter((v: any) => v.toString() !== hostId);
+      liveStream.markModified('seats');
+      await this.reconcileLiveViewers(liveStream);
+      const hasRemaining =
+        (liveStream.viewers && liveStream.viewers.length > 0) ||
+        (liveStream.seats || []).some((s: any) => s && s.status === 'occupied' && s.userId);
+      if (!hasRemaining) {
+        liveStream.startedAt = new Date();
+        liveStream.commentCount = 0;
+        liveStream.joinedUsers = [];
+        liveStream.totalGiftRevenue = 0;
+        liveStream.currentMusic = null;
+      }
     } else {
       liveStream.status = 'ended';
       liveStream.endedAt = endedAt;
@@ -1377,8 +1456,8 @@ export class LiveStreamService {
       liveStream.viewers = [];
       liveStream.viewerCount = 0;
       liveStream.currentMusic = null;
+      liveStream.totalGiftRevenue = coinCollection;
     }
-    liveStream.totalGiftRevenue = coinCollection;
     try {
       await liveStream.save();
     } catch (saveErr: any) {
@@ -1393,7 +1472,7 @@ export class LiveStreamService {
             viewerCount: liveStream.viewerCount,
             totalGiftRevenue: liveStream.totalGiftRevenue,
             seats: liveStream.seats,
-            currentMusic: null
+            currentMusic: liveStream.currentMusic
           }
         }
       );
@@ -1415,33 +1494,69 @@ export class LiveStreamService {
       AppLogger.error(`[LiveStreamService: endLiveStream] Failed to persist LiveDataLog: ${err?.message || err}`);
     }
 
-    // Emit live_ended event to notifying all socket clients in the room
-    AppLogger.info(`[LiveStreamService: endLiveStream] Fetching socket instance to emit live_ended event`);
+    // Emit socket notifications
     const io = this.getSocketIo();
     if (io) {
-      const payload = {
-        channelName: liveStream.channelName,
-        message: 'Livestream has been ended by the host',
-        summary
-      };
-      AppLogger.info(`[Socket] Emitting live_ended and room_ended events to rooms: live_${liveStream.channelName}, room_${liveStream.channelName}. payload=${JSON.stringify(payload)}`);
-      io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('live_ended', payload);
-      io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('room_ended', payload);
-      this.broadcastToRoom(liveStream.channelName, 'music_stopped', {
-        success: true,
-        type: 'music_stopped',
-        channelName: liveStream.channelName,
-        currentMusic: null
-      });
+      if (isPartyRoom) {
+        // Party room stays open: only notify that host left and update host's seat
+        const hostUserObj = await User.findById(hostId)
+          .select('name userId profileImage')
+          .populate('profileImage');
+        const hostJson = hostUserObj ? (hostUserObj.toObject ? hostUserObj.toObject() : hostUserObj) as any : null;
+        this.broadcastToRoom(liveStream.channelName, 'viewer_left', {
+          success: true,
+          type: 'viewer_left',
+          channelName: liveStream.channelName,
+          roomId: liveStream.roomId ?? null,
+          room_id: liveStream.roomId ?? null,
+          user: hostJson || hostUserObj,
+          viewerCount: liveStream.viewerCount,
+          totalGiftRevenue: liveStream.totalGiftRevenue || 0,
+          roomFollowerCount: liveStream.roomFollowerCount || 0
+        });
+        await liveStream.populate(this.seatPopulate());
+        const formattedSeats = await this.formatSeats(liveStream.toObject().seats || []);
+        const roomAdmins = await this.getRoomAdmins(liveStream.hostId);
+        this.broadcastToRoom(liveStream.channelName, 'seat_updated', {
+          channelName: liveStream.channelName,
+          maxSeats: liveStream.maxSeats || (liveStream.seats ? liveStream.seats.length : 0),
+          seats: formattedSeats,
+          viewerCount: liveStream.viewerCount,
+          roomAdmins,
+          roomAdmin: roomAdmins
+        });
+        for (const vacatedIdx of vacatedHostSeatIndices) {
+          this.broadcastToRoom(liveStream.channelName, 'seat_vacated', {
+            channelName: liveStream.channelName,
+            seatIndex: vacatedIdx,
+            userId: hostId
+          });
+        }
+      } else {
+        const payload = {
+          channelName: liveStream.channelName,
+          message: 'Livestream has been ended by the host',
+          summary
+        };
+        AppLogger.info(`[Socket] Emitting live_ended and room_ended events to rooms: live_${liveStream.channelName}, room_${liveStream.channelName}. payload=${JSON.stringify(payload)}`);
+        io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('live_ended', payload);
+        io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('room_ended', payload);
+        this.broadcastToRoom(liveStream.channelName, 'music_stopped', {
+          success: true,
+          type: 'music_stopped',
+          channelName: liveStream.channelName,
+          currentMusic: null
+        });
 
-      // Also emit seat_updated with empty seats to clear viewer sockets
-      io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('seat_updated', {
-        channelName: liveStream.channelName,
-        seats: [],
-        maxSeats: 0,
-        roomAdmins: [],
-        roomAdmin: []
-      });
+        // Also emit seat_updated with empty seats to clear viewer sockets
+        io.to(`live_${liveStream.channelName}`).to(`room_${liveStream.channelName}`).emit('seat_updated', {
+          channelName: liveStream.channelName,
+          seats: [],
+          maxSeats: 0,
+          roomAdmins: [],
+          roomAdmin: []
+        });
+      }
       AppLogger.info(`[Socket] Successfully emitted events to rooms.`);
     } else {
       AppLogger.error('[Socket] io is null, cannot emit live_ended event');
@@ -1536,12 +1651,15 @@ export class LiveStreamService {
 
     let shouldSave = prunedKicks;
     const isHost = liveStream.hostId.toString() === userId;
+    const hasOccupiedSeats = Array.isArray(liveStream.seats) &&
+      liveStream.seats.some((s: any) => s && s.status === 'occupied' && s.userId);
+    const hasOtherViewers = Array.isArray(liveStream.viewers) &&
+      liveStream.viewers.some((v: any) => v && v.toString() !== userId);
     const isFreshPartyOrEnded = Boolean(
-      liveStream.endedAt ||
-      !liveStream.startedAt ||
       liveStream.status !== 'live' ||
-      !liveStream.viewers ||
-      liveStream.viewers.length === 0
+      !liveStream.startedAt ||
+      (liveStream.roomType !== 'party_room' && liveStream.endedAt) ||
+      (!hasOccupiedSeats && !hasOtherViewers && (!liveStream.viewers || liveStream.viewers.length === 0))
     );
     if (isHost && isFreshPartyOrEnded) {
       AppLogger.info(`[LiveStreamService: joinLiveStream] Host entering fresh/revived room; initializing session.`);
@@ -1552,6 +1670,9 @@ export class LiveStreamService {
       liveStream.joinedUsers = [userObjectId];
       liveStream.viewers = [userObjectId];
       liveStream.viewerCount = 1;
+      shouldSave = true;
+    } else if (isHost && liveStream.endedAt) {
+      liveStream.endedAt = undefined;
       shouldSave = true;
     }
 
@@ -1661,6 +1782,8 @@ export class LiveStreamService {
       liveStream.markModified('seats');
     }
 
+    await this.reconcileLiveViewers(liveStream);
+
     try {
       await liveStream.save();
     } catch (saveErr: any) {
@@ -1686,6 +1809,7 @@ export class LiveStreamService {
           channelName: liveStream.channelName,
           maxSeats: liveStream.maxSeats || (liveStream.seats ? liveStream.seats.length : 0),
           seats: formattedSeats,
+          viewerCount: liveStream.viewerCount,
           roomAdmins,
           roomAdmin: roomAdmins
         });
@@ -2465,7 +2589,7 @@ export class LiveStreamService {
                   .map((s: any) => (s.userId._id ? s.userId._id.toString() : s.userId.toString()))
               : []
           );
-          const uniqueActive = new Set<string>();
+          const uniqueActive = new Set<string>(seatUserIds);
           for (const v of roomObj.viewers) {
             const vid = v?._id ? v._id.toString() : v?.toString?.() || '';
             if (!vid) continue;
@@ -2961,6 +3085,7 @@ export class LiveStreamService {
     }
 
     // Remove user from any other seat in this room
+    const defaultSeatMute = Boolean(roomSetting?.muteAllSeats);
     for (const s of liveStream.seats) {
       const sUserId = s.userId
         ? ((s.userId as any)._id ? (s.userId as any)._id.toString() : s.userId.toString())
@@ -2969,6 +3094,7 @@ export class LiveStreamService {
         s.userId = undefined;
         s.status = 'open';
         s.occupiedAt = undefined;
+        s.isMuted = defaultSeatMute;
       }
     }
 
@@ -2979,12 +3105,13 @@ export class LiveStreamService {
     liveStream.seats.sort((a: any, b: any) => Number(a.seatIndex ?? 0) - Number(b.seatIndex ?? 0));
 
     liveStream.markModified('seats');
+    await this.reconcileLiveViewers(liveStream, userId);
     try {
       await liveStream.save();
     } catch (saveErr: any) {
       await Room.updateOne(
         { _id: liveStream._id },
-        { $set: { seats: liveStream.seats, maxSeats: liveStream.maxSeats } }
+        { $set: { seats: liveStream.seats, maxSeats: liveStream.maxSeats, viewers: liveStream.viewers, viewerCount: liveStream.viewerCount } }
       );
     }
     await liveStream.populate(this.seatPopulate());
@@ -2997,6 +3124,7 @@ export class LiveStreamService {
         channelName: liveStream.channelName,
         maxSeats: liveStream.maxSeats || liveStream.seats.length,
         seats: formattedSeats,
+        viewerCount: liveStream.viewerCount,
         roomAdmins,
         roomAdmin: roomAdmins
       });
@@ -3018,6 +3146,9 @@ export class LiveStreamService {
       await this.verifyAdmin(requesterId, liveStream.hostId.toString());
     }
 
+    const roomSetting = await RoomSetting.findOne({ hostId: liveStream.hostId }).select('muteAllSeats').lean();
+    const defaultSeatMute = Boolean(roomSetting?.muteAllSeats);
+
     let seatVacated = false;
     let vacatedSeatIndex = -1;
     let resolvedRemovedUserId = userId;
@@ -3029,6 +3160,7 @@ export class LiveStreamService {
         s.userId = undefined;
         s.status = 'open';
         s.occupiedAt = undefined;
+        s.isMuted = defaultSeatMute;
         vacatedSeatIndex = s.seatIndex;
         resolvedRemovedUserId = sUserId;
         seatVacated = true;
@@ -3044,6 +3176,7 @@ export class LiveStreamService {
         s.userId = undefined;
         s.status = 'open';
         s.occupiedAt = undefined;
+        s.isMuted = defaultSeatMute;
         vacatedSeatIndex = s.seatIndex;
         seatVacated = true;
         userId = removedUserId;
@@ -3194,6 +3327,7 @@ export class LiveStreamService {
         roomAdmin: roomAdmins
       });
       this.broadcastToRoom(liveStream.channelName, mute ? 'seat_muted' : 'seat_unmuted', {
+        channelName: liveStream.channelName,
         seatIndex,
         isMuted: mute,
         userId: userIdStr,

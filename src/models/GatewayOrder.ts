@@ -3,7 +3,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 export type GatewayOrderStatus = 'pending' | 'completed' | 'failed' | 'cancelled';
 
 export interface IGatewayOrder extends Document {
-  gateway: 'nekpay' | 'cashfree' | 'pandapay' | 'razorpay';
+  gateway: 'nekpay' | 'cashfree' | 'pandapay' | 'razorpay' | 'bladepay' | 'usdt' | 'sunpay';
   mchOrderNo: string;
   platformOrderNo?: string;
   userId: mongoose.Types.ObjectId;
@@ -31,7 +31,7 @@ const GatewayOrderSchema: Schema = new Schema(
   {
     gateway: {
       type: String,
-      enum: ['nekpay', 'cashfree', 'pandapay', 'razorpay'],
+      enum: ['nekpay', 'cashfree', 'pandapay', 'razorpay', 'bladepay', 'usdt', 'sunpay'],
       required: true,
       index: true,
     },

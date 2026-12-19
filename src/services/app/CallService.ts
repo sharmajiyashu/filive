@@ -26,6 +26,19 @@ export class CallService {
     return hex ? `Call #${hex}` : 'Call #------';
   }
 
+  private async removeCallParticipantsFromLiveRooms(userIds: string[]): Promise<void> {
+    try {
+      const { LiveStreamService } = await import('./LiveStreamService');
+      const liveStreamService = Container.get(LiveStreamService);
+      for (const uid of userIds) {
+        if (!uid) continue;
+        await liveStreamService.leaveAllOtherLiveRoomsForUser(uid);
+      }
+    } catch (err) {
+      AppLogger.error(`[CallService: removeCallParticipantsFromLiveRooms] Error: ${err}`);
+    }
+  }
+
   private formatDuration(seconds: number): string {
     const secs = Math.max(0, Math.floor(seconds || 0));
     const hours = Math.floor(secs / 3600);
@@ -516,6 +529,8 @@ export class CallService {
       startedAt,
     });
 
+    await this.removeCallParticipantsFromLiveRooms([callerId, receiverId]);
+
     const populatedCall = await Call.findById(callId)
       .populate({
         path: 'callerId',
@@ -608,6 +623,11 @@ export class CallService {
     call.callerAgoraToken = callerToken;
     call.receiverAgoraToken = receiverToken;
     await call.save();
+
+    await this.removeCallParticipantsFromLiveRooms([
+      call.callerId.toString(),
+      call.receiverId.toString(),
+    ]);
 
     const populatedCall = await Call.findById(call._id)
       .populate({

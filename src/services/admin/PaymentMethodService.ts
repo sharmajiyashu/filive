@@ -43,6 +43,33 @@ const DEFAULT_METHODS = [
     showInWeb: true,
   },
   {
+    gateway: 'bladepay' as const,
+    displayName: 'BladePay (Easypaisa, JazzCash, bKash, Nagad)',
+    countries: ['PK', 'BD'],
+    targetAudience: 'all' as const,
+    isActive: true,
+    showInApp: true,
+    showInWeb: true,
+  },
+  {
+    gateway: 'usdt' as const,
+    displayName: 'USDT Crypto (TRC20 / ERC20)',
+    countries: ['ALL', '*'],
+    targetAudience: 'seller' as const,
+    isActive: true,
+    showInApp: true,
+    showInWeb: true,
+  },
+  {
+    gateway: 'sunpay' as const,
+    displayName: 'SunPay (UPI, Cards, Instant Pay)',
+    countries: ['ALL', 'IN', '*'],
+    targetAudience: 'all' as const,
+    isActive: true,
+    showInApp: true,
+    showInWeb: true,
+  },
+  {
     gateway: 'googleplay' as const,
     displayName: 'Google Play (Android In-App)',
     countries: ['ALL', '*'],
@@ -96,9 +123,21 @@ export class PaymentMethodService {
       showInWeb?: boolean | string;
     }
   ) {
-    const allowed: PaymentGatewayKey[] = ['razorpay', 'cashfree', 'pandapay', 'nekpay', 'googleplay', 'applepay'];
+    const allowed: PaymentGatewayKey[] = [
+      'razorpay',
+      'cashfree',
+      'pandapay',
+      'nekpay',
+      'bladepay',
+      'usdt',
+      'sunpay',
+      'googleplay',
+      'applepay',
+    ];
     if (!allowed.includes(gateway as PaymentGatewayKey)) {
-      throw new Error('Invalid payment gateway. Allowed: razorpay, cashfree, pandapay, nekpay, googleplay, applepay');
+      throw new Error(
+        'Invalid payment gateway. Allowed: razorpay, cashfree, pandapay, nekpay, bladepay, usdt, sunpay, googleplay, applepay'
+      );
     }
 
     AppLogger.info(`[PaymentMethodService: updatePaymentMethod] Updating ${gateway}`);
@@ -176,6 +215,12 @@ export class PaymentMethodService {
           ? 'Cashfree Payments'
           : gateway === 'nekpay'
           ? 'NEKpay'
+          : gateway === 'bladepay'
+          ? 'BladePay (PK & BD)'
+          : gateway === 'usdt'
+          ? 'USDT Crypto'
+          : gateway === 'sunpay'
+          ? 'SunPay'
           : 'PandaPay';
       await method.save();
     }

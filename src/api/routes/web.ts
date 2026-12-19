@@ -163,7 +163,7 @@ export default (router: Router) => {
       }
 
       const user: any = await User.findOne(query)
-        .select('userId name email mobile profileImage profileImageUrl country isVerified isBlocked')
+        .select('userId name email mobile profileImage profileImageUrl country isVerified isBlocked isCoinseller')
         .lean();
 
       if (!user) {
@@ -206,6 +206,7 @@ export default (router: Router) => {
           avatar: avatarUrl,
           country: user.country || 'Global',
           isVerified: user.isVerified || false,
+          isCoinseller: Boolean(user.isCoinseller),
         },
         'User found successfully'
       );
@@ -221,7 +222,11 @@ export default (router: Router) => {
   router.get('/payment-methods', async (req: Request, res: Response) => {
     try {
       const countryCode = req.query.countryCode?.toString() || 'IN';
-      const result = await paymentMethodService.getAvailablePaymentMethods(countryCode, 'website', 'web');
+      const audienceRaw = (req.query.audience || 'website').toString().toLowerCase();
+      const audience = ['seller', 'coinseller', 'coin_seller', 'coin-seller', 'trader'].includes(audienceRaw)
+        ? 'seller'
+        : 'website';
+      const result = await paymentMethodService.getAvailablePaymentMethods(countryCode, audience, 'web');
       return ResponseWrapper.success(res, result, 'Payment methods fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -387,6 +392,88 @@ export default (router: Router) => {
       return ResponseWrapper.error(res, error);
     }
   });
+
+  const handleWebAggregatorCreateOrder = async (
+    req: Request,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const userId = req.body.userId || req.body.user_id;
+      const packageId = req.body.packageId || req.body.package_id || req.body.id;
+      const rawGw = String(req.body.gateway || '').toLowerCase();
+      const gateway: 'bladepay' | 'usdt' | 'sunpay' =
+        forcedGateway || (rawGw === 'usdt' ? 'usdt' : rawGw === 'sunpay' ? 'sunpay' : 'bladepay');
+      const audience = gateway === 'usdt' ? 'seller' : (req.body.audience || 'website');
+      const returnUrl = req.body.returnUrl || req.body.return_url;
+      const countryCode = (req.body.countryCode || req.body.country_code || req.headers['x-country-code']) as
+        | string
+        | undefined;
+      if (!userId || !packageId) {
+        return ResponseWrapper.error(res, new Error('userId and packageId are required'), 400);
+      }
+
+      const user = await findUserByFlexibleInput(String(userId));
+      if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
+
+      const resolvedUserId = user._id.toString();
+      const result = await coinService.createBladePayOrder(resolvedUserId, packageId, audience, 'web', {
+        gateway,
+        countryCode,
+        returnUrl,
+      });
+      const label = gateway === 'sunpay' ? 'SunPay' : gateway === 'usdt' ? 'USDT Crypto' : 'BladePay';
+      return ResponseWrapper.success(res, result, `${label} order created successfully`);
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  };
+
+  const handleWebAggregatorVerifyPayment = async (
+    req: Request,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const userId = req.body.userId || req.body.user_id;
+      const orderId = req.body.orderId || req.body.merchantOrderNo || req.body.orderNo || req.body.order_id;
+      const packageId = req.body.packageId || req.body.package_id;
+      const rawGw = String(req.body.gateway || '').toLowerCase();
+      const gateway: 'bladepay' | 'usdt' | 'sunpay' | undefined =
+        forcedGateway || (rawGw === 'usdt' ? 'usdt' : rawGw === 'sunpay' ? 'sunpay' : rawGw === 'bladepay' ? 'bladepay' : undefined);
+      if (!userId || !orderId) {
+        return ResponseWrapper.error(res, new Error('userId and orderId are required'), 400);
+      }
+
+      const user = await findUserByFlexibleInput(String(userId));
+      if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
+
+      const resolvedUserId = user._id.toString();
+      const result = await coinService.verifyBladePayPayment(
+        resolvedUserId,
+        orderId,
+        packageId,
+        gateway === 'usdt' ? 'seller' : 'website',
+        gateway
+      );
+      return ResponseWrapper.success(res, result, result.message || 'Payment verified successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  };
+
+  router.post('/bladepay/create-order', (req: Request, res: Response) =>
+    handleWebAggregatorCreateOrder(req, res)
+  );
+  router.post('/bladepay/verify-payment', (req: Request, res: Response) =>
+    handleWebAggregatorVerifyPayment(req, res)
+  );
+  router.post('/sunpay/create-order', (req: Request, res: Response) =>
+    handleWebAggregatorCreateOrder(req, res, 'sunpay')
+  );
+  router.post('/sunpay/verify-payment', (req: Request, res: Response) =>
+    handleWebAggregatorVerifyPayment(req, res, 'sunpay')
+  );
 
   /**
    * POST /v1/api/web/team-application

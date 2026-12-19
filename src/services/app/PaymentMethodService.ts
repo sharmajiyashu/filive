@@ -12,6 +12,9 @@ const GATEWAY_SETTING_KEYS: Record<PaymentGatewayKey, string> = {
   cashfree: 'payment_gateway_cashfree_enabled',
   pandapay: 'payment_gateway_pandapay_enabled',
   nekpay: 'payment_gateway_nekpay_enabled',
+  bladepay: 'payment_gateway_bladepay_enabled',
+  usdt: 'payment_gateway_usdt_enabled',
+  sunpay: 'payment_gateway_sunpay_enabled',
   googleplay: 'payment_gateway_googleplay_enabled',
   applepay: 'payment_gateway_applepay_enabled',
 };
@@ -67,9 +70,9 @@ export class PaymentMethodService {
     return undefined;
   }
 
-  private async isNekPayDisabledForCountry(countryCode?: string): Promise<boolean> {
+  private async isGatewayDisabledForCountry(settingKey: string, countryCode?: string): Promise<boolean> {
     if (!countryCode) return false;
-    const raw = await this.appSettingService.getSettingValue('payment_gateway_nekpay_country_configs');
+    const raw = await this.appSettingService.getSettingValue(settingKey);
     if (!Array.isArray(raw)) return false;
     const upper = countryCode.trim().toUpperCase();
     const match = raw.find(
@@ -117,6 +120,33 @@ export class PaymentMethodService {
         showInWeb: true,
       },
       {
+        gateway: 'bladepay' as const,
+        displayName: 'BladePay (Easypaisa, JazzCash, bKash, Nagad)',
+        countries: ['PK', 'BD'],
+        targetAudience: 'all' as const,
+        isActive: true,
+        showInApp: true,
+        showInWeb: true,
+      },
+      {
+        gateway: 'usdt' as const,
+        displayName: 'USDT Crypto (TRC20 / ERC20)',
+        countries: ['ALL', '*'],
+        targetAudience: 'seller' as const,
+        isActive: true,
+        showInApp: true,
+        showInWeb: true,
+      },
+      {
+        gateway: 'sunpay' as const,
+        displayName: 'SunPay (UPI, Cards, Instant Pay)',
+        countries: ['ALL', 'IN', '*'],
+        targetAudience: 'all' as const,
+        isActive: true,
+        showInApp: true,
+        showInWeb: true,
+      },
+      {
         gateway: 'googleplay' as const,
         displayName: 'Google Play (In-App Purchase)',
         countries: ['ALL', '*'],
@@ -155,9 +185,13 @@ export class PaymentMethodService {
     await this.ensureDefaults();
     const code = countryCode?.trim().toUpperCase();
     const devPlat = devicePlatform?.trim().toLowerCase();
+    const audienceFilter =
+      audience === 'website'
+        ? { $in: ['all', 'website'] }
+        : { $in: ['all', audience] };
     const query: any = {
       isActive: true,
-      targetAudience: { $in: ['all', audience, 'website'] },
+      targetAudience: audienceFilter,
     };
 
     if (platform === 'web') {
@@ -200,7 +234,24 @@ export class PaymentMethodService {
         if (isFalsy) continue;
       }
 
-      if (gw === 'nekpay' && (await this.isNekPayDisabledForCountry(code))) {
+      if (
+        gw === 'nekpay' &&
+        (await this.isGatewayDisabledForCountry('payment_gateway_nekpay_country_configs', code))
+      ) {
+        continue;
+      }
+
+      if (
+        gw === 'bladepay' &&
+        (await this.isGatewayDisabledForCountry('payment_gateway_bladepay_country_configs', code))
+      ) {
+        continue;
+      }
+
+      if (
+        gw === 'sunpay' &&
+        (await this.isGatewayDisabledForCountry('payment_gateway_sunpay_country_configs', code))
+      ) {
         continue;
       }
 
@@ -255,7 +306,9 @@ export class PaymentMethodService {
     const audienceOk =
       method.targetAudience === 'all' ||
       method.targetAudience === audience ||
-      (audience === 'website' && method.showInWeb !== false);
+      (audience === 'website' &&
+        method.targetAudience !== ('seller' as any) &&
+        method.showInWeb !== false);
     if (!audienceOk) {
       throw new Error(
         `${method.displayName} is not available for ${audience} recharge in your region`
@@ -265,6 +318,11 @@ export class PaymentMethodService {
     const countries = (method.countries || []).map((c) => c.toUpperCase());
     const isAll = countries.length === 0 || countries.includes('ALL') || countries.includes('*');
     if (!isAll && !countries.includes(countryCode)) {
+      if (method.gateway === 'bladepay' || method.gateway === 'usdt') {
+        throw new Error(
+          `${method.displayName} is not available in country ${countryCode}`
+        );
+      }
       if (method.gateway !== 'razorpay' && method.gateway !== 'cashfree' && method.gateway !== 'nekpay') {
         if (platform !== 'web') {
           throw new Error(
@@ -274,7 +332,24 @@ export class PaymentMethodService {
       }
     }
 
-    if (gateway === 'nekpay' && (await this.isNekPayDisabledForCountry(countryCode))) {
+    if (
+      gateway === 'nekpay' &&
+      (await this.isGatewayDisabledForCountry('payment_gateway_nekpay_country_configs', countryCode))
+    ) {
+      throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
+    }
+
+    if (
+      gateway === 'bladepay' &&
+      (await this.isGatewayDisabledForCountry('payment_gateway_bladepay_country_configs', countryCode))
+    ) {
+      throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
+    }
+
+    if (
+      gateway === 'sunpay' &&
+      (await this.isGatewayDisabledForCountry('payment_gateway_sunpay_country_configs', countryCode))
+    ) {
       throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
     }
 

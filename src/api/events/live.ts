@@ -1039,13 +1039,44 @@ export default (socket: AuthenticatedSocket, io: Server) => {
     }
   });
 
+  // Broadcast user's actual Agora UID to the room so speaking indicators match every profile
+  socket.on('room_agora_uid', async (data: { channelName: string; agoraUid: number }) => {
+    try {
+      const { channelName, agoraUid } = data || {};
+      if (!channelName || !agoraUid) return;
+      const cleanChan = channelName.replace(/^(live_|room_)+/, '');
+      const targets = new Set<string>([
+        channelName,
+        `live_${channelName}`,
+        `room_${channelName}`,
+        cleanChan,
+        cleanChan ? `live_${cleanChan}` : '',
+        cleanChan ? `room_${cleanChan}` : '',
+      ].filter(Boolean));
+
+      const userObj = await User.findById(userId).select('userId').lean();
+      const payload = {
+        channelName,
+        userId,
+        numericUserId: userObj?.userId ?? null,
+        agoraUid: Number(agoraUid),
+      };
+      for (const target of targets) {
+        io.to(target).emit('room_agora_uid', payload);
+      }
+    } catch (err: any) {
+      AppLogger.warn(`[Socket Event: room_agora_uid] Error for user ${userId}: ${err?.message}`);
+    }
+  });
+
   // Handle socket disconnect (clean up if host or viewer)
   socket.on('disconnect', async () => {
     AppLogger.info(`[Socket Event: disconnect] Entered. socket.id=${socket.id}, userId=${userId}`);
     try {
-      // 1. Check if the disconnected user was hosting an active stream
-      AppLogger.info(`[Socket Event: disconnect] Checking if userId=${userId} is host of any active streams`);
-      const activeStream = await Room.findOne({ hostId: userId, status: 'live' });
+      // 1. Check if the disconnected user was hosting an active NON-party livestream
+      // (Party rooms stay active even when host/admin leaves)
+      AppLogger.info(`[Socket Event: disconnect] Checking if userId=${userId} is host of any active livestream`);
+      const activeStream = await Room.findOne({ hostId: userId, status: 'live', roomType: { $ne: 'party_room' } });
       if (activeStream) {
         AppLogger.info(`[Socket Event: disconnect] Host disconnected. Scheduling ending live stream in 30 seconds for channel: ${activeStream.channelName}`);
         setTimeout(async () => {
@@ -1057,7 +1088,7 @@ export default (socket: AuthenticatedSocket, io: Server) => {
               return;
             }
             // Double check if the stream is still live
-            const stillActiveStream = await Room.findOne({ hostId: userId, status: 'live' });
+            const stillActiveStream = await Room.findOne({ hostId: userId, status: 'live', roomType: { $ne: 'party_room' } });
             if (stillActiveStream) {
               AppLogger.info(`[Socket Event: disconnect] Host did not reconnect within timeout. Ending live stream: ${stillActiveStream.channelName}`);
               await liveStreamService.endLiveStream(userId, stillActiveStream.channelName);
@@ -1068,11 +1099,11 @@ export default (socket: AuthenticatedSocket, io: Server) => {
           }
         }, 30000);
       } else {
-        AppLogger.info(`[Socket Event: disconnect] User is not hosting any active stream.`);
+        AppLogger.info(`[Socket Event: disconnect] User is not hosting any active non-party livestream.`);
       }
 
-      // 2. Check if the user was watching or seated in any active streams and remove them after short grace period
-      AppLogger.info(`[Socket Event: disconnect] Scheduling viewer/seat check for userId=${userId} in 6 seconds`);
+      // 2. Check if the user was watching or seated in any active streams and remove them after grace period
+      AppLogger.info(`[Socket Event: disconnect] Scheduling viewer/seat check for userId=${userId} in 30 seconds`);
       setTimeout(async () => {
         try {
           const streamsWatched = await Room.find({

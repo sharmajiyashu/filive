@@ -176,5 +176,41 @@ export default (router: Router) => {
       return ResponseWrapper.error(res, error);
     }
   });
+
+  /**
+   * @swagger
+   * /admin/coins/bladepay/sync/{orderId}:
+   *   post:
+   *     summary: Check live BladePay / USDT status for an order and settle/sync coins
+   *     tags: [Admin - Coins Management]
+   */
+  coinsRouter.post('/bladepay/sync/:orderId', async (req: any, res: Response) => {
+    try {
+      const { orderId } = req.params;
+      const appCoinService = Container.get(CoinService);
+      const result = await appCoinService.syncBladePayOrder(orderId);
+      return ResponseWrapper.success(res, result, result.message);
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  /**
+   * @swagger
+   * /admin/coins/sunpay/sync/{orderId}:
+   *   post:
+   *     summary: Check live SunPay status for an order and settle/sync coins
+   *     tags: [Admin - Coins Management]
+   */
+  coinsRouter.post('/sunpay/sync/:orderId', async (req: any, res: Response) => {
+    try {
+      const { orderId } = req.params;
+      const appCoinService = Container.get(CoinService);
+      const result = await appCoinService.syncBladePayOrder(orderId, 'sunpay');
+      return ResponseWrapper.success(res, result, result.message);
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
 };
 

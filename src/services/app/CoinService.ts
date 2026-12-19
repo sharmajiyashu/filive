@@ -3275,4 +3275,957 @@ export class CoinService {
       nekpayOrder: nekOrder,
     };
   }
+
+  // =========================================================================
+  // BLADEPAY / SILKPAY (Pakistan, Bangladesh & USDT Crypto for Coin Sellers)
+  // =========================================================================
+
+  /**
+   * Generates MD5 signature per BladePay WebhookService spec:
+   * Sort non-empty keys (excluding `sign`) in ASCII order, join as k=v, append &key=<apiToken>, MD5 hex lowercase.
+   */
+  public generateBladePayMd5Sign(data: Record<string, any>, apiToken: string): string {
+    const entries = Object.entries(data).filter(
+      ([k, v]) => k !== 'sign' && v !== undefined && v !== null && String(v) !== ''
+    );
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const base = entries.map(([k, v]) => `${k}=${v}`).join('&');
+    const source = apiToken ? `${base}&key=${apiToken}` : base;
+    return crypto.createHash('md5').update(source, 'utf8').digest('hex').toLowerCase();
+  }
+
+  private verifyBladePayMd5Sign(
+    data: Record<string, any>,
+    candidateTokens: string[],
+    receivedSign?: string
+  ): boolean {
+    if (!receivedSign || typeof receivedSign !== 'string') return false;
+    const actual = receivedSign.trim().toLowerCase();
+    for (const token of candidateTokens.map((t) => t.trim()).filter(Boolean)) {
+      const expected = this.generateBladePayMd5Sign(data, token);
+      if (expected.length === actual.length) {
+        try {
+          if (crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(actual, 'utf8'))) {
+            return true;
+          }
+        } catch {
+          if (expected === actual) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private async getBladePayConfig(
+    gateway: 'bladepay' | 'usdt' | 'sunpay' = 'bladepay',
+    countryCode?: string
+  ) {
+    const prefixKey = gateway === 'sunpay' ? 'sunpay' : 'bladepay';
+    const [
+      dbMode,
+      dbBaseUrl,
+      dbApiToken,
+      dbTestBaseUrl,
+      dbTestApiToken,
+      dbNotifyUrl,
+      dbReturnUrl,
+      dbCountryConfigs,
+      dbUsdtCurrency,
+      dbUsdtBaseUrl,
+      dbUsdtApiToken,
+    ] = await Promise.all([
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_mode`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_base_url`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_api_token`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_test_base_url`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_test_api_token`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_notify_url`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_return_url`),
+      this.appSettingService.getSettingValue(`payment_gateway_${prefixKey}_country_configs`),
+      this.appSettingService.getSettingValue('payment_gateway_usdt_currency'),
+      this.appSettingService.getSettingValue('payment_gateway_usdt_base_url'),
+      this.appSettingService.getSettingValue('payment_gateway_usdt_api_token'),
+    ]);
+
+    const envCfg = gateway === 'sunpay' ? config.sunpay : config.bladepay;
+    const mode = String(dbMode || envCfg?.mode || 'production').trim().toLowerCase();
+    const isTestMode = mode === 'test' || mode === 'sandbox';
+
+    const countryConfigs: Array<{
+      countryCode: string;
+      currencyCode?: string;
+      baseUrl?: string;
+      apiToken?: string;
+      enabled?: boolean;
+    }> = Array.isArray(dbCountryConfigs) ? dbCountryConfigs : [];
+
+    const normalizedCountry = String(countryCode || '').trim().toUpperCase();
+    const countryConfig = normalizedCountry
+      ? countryConfigs.find(
+          (entry) => String(entry?.countryCode || '').trim().toUpperCase() === normalizedCountry
+        )
+      : undefined;
+
+    const liveBaseUrl = String(dbBaseUrl || envCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+    const liveToken = String(dbApiToken || envCfg?.apiToken || '').trim();
+    const testBaseUrl = String(dbTestBaseUrl || envCfg?.testBaseUrl || liveBaseUrl).trim().replace(/\/+$/, '');
+    const testToken = String(dbTestApiToken || envCfg?.testApiToken || liveToken).trim();
+
+    let resolvedBaseUrl = isTestMode ? (testBaseUrl || liveBaseUrl) : liveBaseUrl;
+    let resolvedToken = isTestMode ? (testToken || liveToken) : liveToken;
+
+    if (gateway === 'usdt') {
+      const usdtBase = String(dbUsdtBaseUrl || config.bladepay?.usdtBaseUrl || '').trim().replace(/\/+$/, '');
+      const usdtToken = String(dbUsdtApiToken || config.bladepay?.usdtApiToken || '').trim();
+      if (usdtBase) resolvedBaseUrl = usdtBase;
+      if (usdtToken) resolvedToken = usdtToken;
+    } else if (countryConfig) {
+      const cBase = String(countryConfig.baseUrl || '').trim().replace(/\/+$/, '');
+      const cToken = String(countryConfig.apiToken || '').trim();
+      if (cBase) resolvedBaseUrl = cBase;
+      if (cToken) resolvedToken = cToken;
+    }
+
+    const notifyUrl = this.normalizePublicBackendUrl(
+      dbNotifyUrl || envCfg?.notifyUrl,
+      gateway === 'sunpay' ? '/v1/api/app/coins/sunpay/callback' : '/v1/api/app/coins/bladepay/callback'
+    );
+    const returnUrl = this.normalizePublicBackendUrl(
+      dbReturnUrl || envCfg?.returnUrl,
+      gateway === 'sunpay' ? '/v1/api/app/coins/sunpay/return' : '/v1/api/app/coins/bladepay/return'
+    );
+
+    const allCandidateTokens = Array.from(
+      new Set(
+        [
+          liveToken,
+          testToken,
+          ...(gateway === 'sunpay'
+            ? []
+            : [String(dbUsdtApiToken || config.bladepay?.usdtApiToken || '').trim()]),
+          ...countryConfigs.map((c) => String(c?.apiToken || '').trim()),
+        ].filter((t) => t && t !== 'gw_your_api_token_here')
+      )
+    );
+
+    return {
+      gatewayLabel: gateway === 'sunpay' ? 'SunPay' : 'BladePay',
+      mode: isTestMode ? 'test' : 'production',
+      isTestMode,
+      baseUrl: resolvedBaseUrl,
+      apiToken: resolvedToken,
+      notifyUrl,
+      returnUrl,
+      countryConfigs,
+      countryConfig,
+      countryEnabled: countryConfig ? countryConfig.enabled !== false : true,
+      countryCurrencyCode: String(countryConfig?.currencyCode || '').trim().toUpperCase(),
+      usdtCurrency: String(dbUsdtCurrency || config.bladepay?.usdtCurrency || 'USDT').trim().toUpperCase(),
+      allCandidateTokens,
+    };
+  }
+
+  private assertBladePayCredentials(cfg: Awaited<ReturnType<CoinService['getBladePayConfig']>>) {
+    if (!cfg.baseUrl || !/^https?:\/\//i.test(cfg.baseUrl)) {
+      throw new Error(`${cfg.gatewayLabel} Gateway Base URL is not configured in Admin Panel`);
+    }
+    if (!cfg.apiToken || cfg.apiToken === 'gw_your_api_token_here') {
+      throw new Error(`${cfg.gatewayLabel} Merchant API Token is not configured in Admin Panel`);
+    }
+  }
+
+  private isBladePayOrderPaid(data: Record<string, any>): boolean {
+    const stateNum = Number(data?.payinState);
+    const statusStr = String(data?.status || '').trim().toUpperCase();
+    return data?.isPaid === true || stateNum === 2 || statusStr === 'PAID' || statusStr === 'SUCCESS';
+  }
+
+  private isBladePayOrderFailed(data: Record<string, any>): boolean {
+    const stateNum = Number(data?.payinState);
+    const statusStr = String(data?.status || '').trim().toUpperCase();
+    return (
+      stateNum === 3 ||
+      stateNum === 4 ||
+      statusStr === 'FAILED' ||
+      statusStr === 'TIMEOUT' ||
+      statusStr === 'EXPIRED' ||
+      statusStr === 'CANCELLED'
+    );
+  }
+
+  async createBladePayOrder(
+    userId: string,
+    packageId: string,
+    audienceRaw?: string,
+    platform: 'app' | 'web' = 'app',
+    overrides?: { gateway?: 'bladepay' | 'usdt' | 'sunpay'; countryCode?: string; returnUrl?: string }
+  ) {
+    const gatewayKey: 'bladepay' | 'usdt' | 'sunpay' =
+      overrides?.gateway === 'usdt'
+        ? 'usdt'
+        : overrides?.gateway === 'sunpay'
+        ? 'sunpay'
+        : 'bladepay';
+
+    const { audience, pkg } = await this.prepareRechargeContext(
+      userId,
+      packageId,
+      gatewayKey,
+      audienceRaw,
+      platform,
+      overrides?.countryCode
+    );
+
+    const user = await User.findById(userId);
+    if (!user) throw new Error('User not found');
+
+    const exchangeService = ExchangeRateService.getInstance();
+    const usdPrice = Number(pkg.price);
+    if (!Number.isFinite(usdPrice) || usdPrice <= 0) {
+      throw new Error('Coin package price must be greater than zero');
+    }
+
+    const userMobile = ((user as any)?.mobile || (user as any)?.phoneNumber || '').toString();
+    const countryIdentifier =
+      (overrides?.countryCode || '').toString().trim() ||
+      user.countryId?.toString() ||
+      (user.countryCode || '').toString() ||
+      (user.country || '').toString() ||
+      userMobile;
+    const userCountry = await exchangeService.resolveCountry(countryIdentifier);
+    const localConverted = exchangeService.convertPrice(
+      usdPrice,
+      userCountry.currencyCode,
+      userCountry.currencySymbol,
+      userCountry.exchangeRate
+    );
+
+    const cfg = await this.getBladePayConfig(gatewayKey, userCountry.code);
+    if ((gatewayKey === 'bladepay' || gatewayKey === 'sunpay') && cfg.countryEnabled === false) {
+      throw new Error(`${cfg.gatewayLabel} is currently disabled for ${userCountry.name || userCountry.code}`);
+    }
+    this.assertBladePayCredentials(cfg);
+
+    let chargedCurrency: string;
+    let chargedRate: number;
+    let chargedAmount: number;
+    let chargedCurrencySymbol: string;
+
+    if (gatewayKey === 'usdt') {
+      chargedCurrency = cfg.usdtCurrency || 'USDT';
+      chargedRate = 1;
+      chargedAmount = Number(usdPrice.toFixed(2));
+      chargedCurrencySymbol = 'USDT ';
+    } else {
+      chargedCurrency = (cfg.countryCurrencyCode || userCountry.currencyCode || 'USD')
+        .trim()
+        .toUpperCase();
+      chargedRate = exchangeService.getRate(chargedCurrency);
+      chargedAmount = exchangeService.roundLocalPrice(usdPrice * chargedRate, chargedCurrency);
+      chargedCurrencySymbol =
+        chargedCurrency === userCountry.currencyCode
+          ? userCountry.currencySymbol
+          : chargedCurrency === 'PKR'
+          ? 'Rs'
+          : chargedCurrency === 'BDT'
+          ? '৳'
+          : chargedCurrency === 'INR'
+          ? '₹'
+          : '$';
+    }
+
+    if (!Number.isFinite(chargedAmount) || chargedAmount <= 0) {
+      throw new Error('Calculated order amount must be greater than zero');
+    }
+
+    const amountStr = Number.isInteger(chargedAmount)
+      ? `${chargedAmount}.00`
+      : chargedAmount.toFixed(2);
+    const prefix = gatewayKey === 'usdt' ? 'BPUSDT' : gatewayKey === 'sunpay' ? 'SP' : 'BP';
+    const merchantOrderNo = `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+    const rawReturnUrl = String(overrides?.returnUrl || cfg.returnUrl || '').trim();
+    const resolvedReturnUrl = rawReturnUrl && /^https?:\/\//i.test(rawReturnUrl)
+      ? this.appendQueryParam(rawReturnUrl, 'orderId', merchantOrderNo)
+      : cfg.returnUrl;
+
+    const cleanPhone = userMobile.replace(/[^\d]/g, '').slice(-12) || '0000000000';
+    const payinPayload = {
+      merchantOrderNo,
+      amount: amountStr,
+      currency: chargedCurrency,
+      payinName: (user.name || 'FiLive User').toString().trim().slice(0, 60),
+      payinPhone: cleanPhone,
+      payinEmail: (user.email || `${user.userId || 'user'}@filive.in`).toString().trim(),
+      notifyUrl: cfg.notifyUrl,
+      returnUrl: resolvedReturnUrl,
+      mark: `${userId}|${packageId}|${audience}|${gatewayKey}|${userCountry.code}`.slice(0, 120),
+    };
+
+    let resData: any;
+    try {
+      const response = await axios.post(`${cfg.baseUrl}/merchant/api/payin/create`, payinPayload, {
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${cfg.apiToken}`,
+        },
+        timeout: 15000,
+      });
+      resData = response.data;
+    } catch (err: any) {
+      const errMsg =
+        err?.response?.data?.msg ||
+        err?.response?.data?.error ||
+        err?.message ||
+        `Failed to communicate with ${cfg.gatewayLabel} gateway`;
+      throw new Error(`${cfg.gatewayLabel} error: ${errMsg}`);
+    }
+
+    if (!resData || Number(resData.code) !== 0 || !resData.data?.cashierUrl) {
+      throw new Error(resData?.msg ? `${cfg.gatewayLabel} error: ${resData.msg}` : `Failed to create ${cfg.gatewayLabel} order`);
+    }
+
+    const orderResult = resData.data;
+    await GatewayOrder.create({
+      gateway: gatewayKey,
+      mchOrderNo: merchantOrderNo,
+      platformOrderNo: orderResult.gatewayOrderNo ? String(orderResult.gatewayOrderNo) : undefined,
+      userId: user._id,
+      packageId: pkg._id,
+      audience,
+      platform,
+      mchId: `${gatewayKey}:${userCountry.code}`,
+      payType: chargedCurrency,
+      mode: cfg.mode,
+      usdPrice,
+      exchangeRate: chargedRate,
+      localCurrency: userCountry.currencyCode,
+      localAmount: localConverted.localPrice,
+      chargedCurrency,
+      chargedAmount,
+      payUrl: orderResult.cashierUrl,
+      status: 'pending',
+    });
+
+    return {
+      success: true,
+      gateway: gatewayKey,
+      orderId: merchantOrderNo,
+      mchOrderNo: merchantOrderNo,
+      gatewayOrderNo: orderResult.gatewayOrderNo || null,
+      cashierUrl: orderResult.cashierUrl,
+      payUrl: orderResult.cashierUrl,
+      checkoutUrl: orderResult.cashierUrl,
+      orderAmount: chargedAmount,
+      orderCurrency: chargedCurrency,
+      usdAmount: usdPrice,
+      originalUsdPrice: usdPrice,
+      exchangeRate: localConverted.exchangeRate,
+      countryCode: userCountry.code,
+      localCurrency: userCountry.currencyCode,
+      localCurrencySymbol: userCountry.currencySymbol,
+      localAmount: localConverted.localPrice,
+      chargedCurrency,
+      chargedCurrencySymbol,
+      chargedAmount,
+      environment: cfg.isTestMode ? 'TEST' : 'PRODUCTION',
+      mode: cfg.mode,
+      audience,
+      package: {
+        id: pkg._id,
+        name: pkg.name,
+        coins: pkg.coins,
+        bonus: pkg.bonus || 0,
+        price: usdPrice,
+        currency: 'USD',
+        targetAudience: pkg.targetAudience,
+      },
+      user: {
+        name: user.name || 'User',
+        email: user.email || '',
+        phone: userMobile,
+      },
+    };
+  }
+
+  private async queryBladePayOrder(
+    orderNo: string,
+    gateway: 'bladepay' | 'usdt' | 'sunpay' = 'bladepay',
+    countryCode?: string
+  ) {
+    const cfg = await this.getBladePayConfig(gateway, countryCode);
+    this.assertBladePayCredentials(cfg);
+
+    let resData: any;
+    try {
+      const response = await axios.post(
+        `${cfg.baseUrl}/merchant/api/payin/query`,
+        { orderNo },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${cfg.apiToken}`,
+          },
+          timeout: 15000,
+        }
+      );
+      resData = response.data;
+    } catch (err: any) {
+      const errMsg =
+        err?.response?.data?.msg ||
+        err?.response?.data?.error ||
+        err?.message ||
+        `Unable to query order from ${cfg.gatewayLabel}`;
+      throw new Error(`${cfg.gatewayLabel} query failed: ${errMsg}`);
+    }
+
+    if (!resData || Number(resData.code) !== 0 || !resData.data) {
+      throw new Error(resData?.msg ? `${cfg.gatewayLabel} query error: ${resData.msg}` : `${cfg.gatewayLabel} order query failed`);
+    }
+
+    return resData.data as Record<string, any>;
+  }
+
+  private async fulfillBladePayOrder(params: {
+    mchOrderNo: string;
+    platformOrderNo?: string;
+    utr?: string;
+    paidAmount?: number;
+    userIdHint?: string;
+    packageIdHint?: string;
+    audienceHint?: string;
+    gatewayHint?: 'bladepay' | 'usdt' | 'sunpay';
+    mark?: string;
+    callbackPayload?: Record<string, any>;
+    sourceLabel?: string;
+  }) {
+    const { mchOrderNo, platformOrderNo, utr, paidAmount, mark, callbackPayload, sourceLabel } = params;
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: { $in: ['bladepay', 'usdt', 'sunpay'] },
+      $or: [
+        { mchOrderNo },
+        ...(platformOrderNo ? [{ platformOrderNo }] : []),
+      ],
+    });
+
+    const dupConditions: any[] = [{ transactionId: mchOrderNo }];
+    if (platformOrderNo) dupConditions.push({ receipt: platformOrderNo });
+    if (utr) dupConditions.push({ receipt: utr });
+
+    const existingHistory = await CoinHistory.findOne({
+      $or: dupConditions,
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+
+    if (existingHistory) {
+      const existingUser = await User.findById(existingHistory.userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Payment already processed',
+        transactionId: existingHistory.transactionId,
+        orderId: mchOrderNo,
+        gatewayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || existingHistory.receipt || null,
+        addedCoins: existingHistory.amount,
+        baseCoins: existingHistory.baseCoins ?? existingHistory.amount,
+        bonusCoins: existingHistory.bonusCoins ?? 0,
+        wallet: existingHistory.wallet || 'coins',
+        currentCoins: existingUser?.coins || 0,
+        currentCoinSellerCoins: existingUser?.coinSellerCoins || 0,
+      };
+    }
+
+    let resolvedUserId = orderDoc?.userId?.toString() || params.userIdHint || '';
+    let resolvedPackageId = orderDoc?.packageId?.toString() || params.packageIdHint || '';
+    let resolvedAudience: RechargeAudience | undefined =
+      orderDoc?.audience || (params.audienceHint ? this.normalizeAudience(params.audienceHint) : undefined);
+    let resolvedGateway: 'bladepay' | 'usdt' | 'sunpay' =
+      (orderDoc?.gateway as 'bladepay' | 'usdt' | 'sunpay') ||
+      params.gatewayHint ||
+      (mchOrderNo.startsWith('BPUSDT_')
+        ? 'usdt'
+        : mchOrderNo.startsWith('SP_')
+        ? 'sunpay'
+        : 'bladepay');
+
+    if (mark && typeof mark === 'string') {
+      const parts = mark.split('|');
+      if (parts.length >= 2) {
+        if (!resolvedUserId && mongoose.Types.ObjectId.isValid(parts[0])) resolvedUserId = parts[0];
+        if (!resolvedPackageId && mongoose.Types.ObjectId.isValid(parts[1])) resolvedPackageId = parts[1];
+        if (!resolvedAudience && parts[2]) resolvedAudience = this.normalizeAudience(parts[2]);
+        if (parts[3] === 'usdt' || parts[3] === 'bladepay' || parts[3] === 'sunpay') {
+          resolvedGateway = parts[3];
+        }
+      }
+    }
+
+    if (!resolvedUserId || !mongoose.Types.ObjectId.isValid(resolvedUserId)) {
+      throw new Error('Could not resolve user for BladePay order');
+    }
+    if (!resolvedPackageId || !mongoose.Types.ObjectId.isValid(resolvedPackageId)) {
+      throw new Error('Could not resolve coin package for BladePay order');
+    }
+
+    const pkg = await CoinPackage.findById(resolvedPackageId);
+    if (!pkg) throw new Error('Corresponding coin package not found for this BladePay order');
+
+    if (!resolvedAudience) {
+      resolvedAudience = resolvedGateway === 'usdt' || pkg.targetAudience === 'seller' ? 'seller' : 'user';
+    }
+
+    await this.paymentMethodService.assertPackageAllowedForAudience(pkg.targetAudience, resolvedAudience);
+
+    if (resolvedAudience === 'seller') {
+      const targetUser = await User.findById(resolvedUserId).select('isCoinseller');
+      if (targetUser && !targetUser.isCoinseller) {
+        await User.findByIdAndUpdate(resolvedUserId, { isCoinseller: true, isCoinsellerActive: true });
+      }
+    }
+
+    const exchangeService = ExchangeRateService.getInstance();
+    const usdPrice = orderDoc?.usdPrice ?? Number(pkg.price);
+    const expectedCurrency = (orderDoc?.chargedCurrency || (resolvedGateway === 'usdt' ? 'USDT' : 'USD')).trim().toUpperCase();
+    const chargedRate = orderDoc?.exchangeRate ?? (resolvedGateway === 'usdt' ? 1 : exchangeService.getRate(expectedCurrency));
+    const expectedCharged =
+      orderDoc?.chargedAmount ?? exchangeService.roundLocalPrice(usdPrice * chargedRate, expectedCurrency);
+    const resolvedChargedAmount =
+      paidAmount && Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : expectedCharged;
+
+    if (
+      paidAmount &&
+      Number.isFinite(paidAmount) &&
+      orderDoc?.chargedAmount &&
+      paidAmount + 0.5 < orderDoc.chargedAmount
+    ) {
+      throw new Error(
+        `Paid amount (${paidAmount} ${expectedCurrency}) is less than expected order amount (${orderDoc.chargedAmount} ${expectedCurrency})`
+      );
+    }
+
+    const gatewayLabel =
+      resolvedGateway === 'usdt'
+        ? 'USDT Crypto'
+        : resolvedGateway === 'sunpay'
+        ? 'SunPay'
+        : 'BladePay';
+
+    let alreadyCreditedByConcurrentTx = false;
+    let creditResult: any = null;
+    let historyRecord: any = null;
+
+    await runInTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+
+      const txExistingQuery = CoinHistory.findOne({
+        $or: dupConditions,
+        type: 'recharge',
+        status: { $nin: NON_COMPLETED_COIN_STATUSES },
+      });
+      if (session) txExistingQuery.session(session);
+      const txExisting = await txExistingQuery;
+      if (txExisting) {
+        alreadyCreditedByConcurrentTx = true;
+        historyRecord = txExisting;
+        return;
+      }
+
+      if (orderDoc) {
+        const claimed = await GatewayOrder.findOneAndUpdate(
+          { _id: orderDoc._id, status: { $ne: 'completed' } },
+          {
+            $set: {
+              status: 'completed',
+              completedAt: new Date(),
+              ...(platformOrderNo ? { platformOrderNo } : {}),
+              ...(callbackPayload ? { callbackPayload } : {}),
+            },
+          },
+          { ...sessionOpt, new: true }
+        );
+        if (!claimed) {
+          alreadyCreditedByConcurrentTx = true;
+          return;
+        }
+      }
+
+      const creditRes = await this.creditRechargeCoins(resolvedUserId, pkg, resolvedAudience!, session);
+      creditResult = creditRes;
+
+      const resolvedReceipt = utr || platformOrderNo || orderDoc?.platformOrderNo || undefined;
+      const bonusSuffix = creditRes.bonusCoins > 0 ? ` + ${creditRes.bonusCoins} Bonus` : '';
+      const sourceTag = sourceLabel ? ` (${sourceLabel})` : '';
+      const orderNoSuffix = resolvedReceipt ? ` | Ref: ${resolvedReceipt}` : '';
+
+      const created = await CoinHistory.create(
+        [
+          {
+            userId: resolvedUserId,
+            packageId: pkg._id,
+            amount: creditRes.baseCoins,
+            baseCoins: creditRes.baseCoins,
+            bonusCoins: creditRes.bonusCoins,
+            type: 'recharge',
+            wallet: creditRes.wallet,
+            status: 'completed',
+            paymentGateway: gatewayLabel,
+            description: `Recharged with ${pkg.name}${bonusSuffix} ($${pkg.price} USD) via ${gatewayLabel} (${resolvedAudience})${sourceTag}${orderNoSuffix}`,
+            transactionId: mchOrderNo,
+            receipt: resolvedReceipt,
+            originalUsdPrice: usdPrice,
+            localCurrency: orderDoc?.localCurrency || expectedCurrency,
+            localAmount: orderDoc?.localAmount ?? resolvedChargedAmount,
+            exchangeRate: chargedRate,
+            chargedCurrency: expectedCurrency,
+            chargedAmount: resolvedChargedAmount,
+          },
+        ],
+        sessionOpt
+      );
+      historyRecord = created[0];
+
+      await this.createRechargeBonusHistory(
+        {
+          userId: resolvedUserId,
+          packageId: pkg._id,
+          packageName: pkg.name,
+          baseCoins: creditRes.baseCoins,
+          bonusCoins: creditRes.bonusCoins,
+          wallet: creditRes.wallet,
+          paymentGateway: gatewayLabel,
+          txId: mchOrderNo,
+          receipt: resolvedReceipt,
+        },
+        session
+      );
+    });
+
+    if (alreadyCreditedByConcurrentTx || !creditResult) {
+      const latestUser = await User.findById(resolvedUserId).select('coins beans coinSellerCoins');
+      const latestHistory =
+        historyRecord ||
+        (await CoinHistory.findOne({
+          $or: dupConditions,
+          type: 'recharge',
+          status: { $nin: NON_COMPLETED_COIN_STATUSES },
+        }));
+      return {
+        success: true,
+        alreadyProcessed: true,
+        message: 'Payment already processed',
+        transactionId: latestHistory?.transactionId || mchOrderNo,
+        orderId: mchOrderNo,
+        gatewayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || null,
+        addedCoins: latestHistory?.amount || 0,
+        currentCoins: latestUser?.coins || 0,
+        currentCoinSellerCoins: latestUser?.coinSellerCoins || 0,
+      };
+    }
+
+    const updatedUser = await User.findById(resolvedUserId).select('coins beans coinSellerCoins');
+    const newBal =
+      creditResult.wallet === 'coinSellerCoins'
+        ? updatedUser?.coinSellerCoins || 0
+        : updatedUser?.coins || 0;
+
+    try {
+      const { ChatService } = require('./ChatService');
+      const chatService: any = Container.get(ChatService);
+      const bonusMsg =
+        creditResult.bonusCoins > 0
+          ? ` (+${creditResult.bonusCoins} bonus coins = ${creditResult.totalCoins} total)`
+          : '';
+      await chatService.sendSystemMessage(
+        resolvedUserId,
+        'Recharge Successful',
+        `🎉 Recharge Successful! You have recharged ${creditResult.baseCoins} coins${bonusMsg} via ${gatewayLabel}. Updated Balance: ${newBal} Coins.`,
+        {
+          isRecharge: true,
+          amount: creditResult.totalCoins,
+          baseCoins: creditResult.baseCoins,
+          bonusCoins: creditResult.bonusCoins,
+          fromUserId: 0,
+          fromUserName: gatewayLabel,
+          newBalance: newBal,
+          wallet: creditResult.wallet,
+          isCoinseller: creditResult.wallet === 'coinSellerCoins',
+        }
+      );
+    } catch (err: any) {
+      AppLogger.warn(`[CoinService: fulfillBladePayOrder] Failed to send system message: ${err?.message}`);
+    }
+
+    return {
+      success: true,
+      message: `${gatewayLabel} payment verified and coins added successfully`,
+      gateway: resolvedGateway,
+      transactionId: mchOrderNo,
+      orderId: mchOrderNo,
+      gatewayOrderNo: platformOrderNo || orderDoc?.platformOrderNo || null,
+      addedCoins: creditResult.totalCoins,
+      baseCoins: creditResult.baseCoins,
+      bonusCoins: creditResult.bonusCoins,
+      audience: resolvedAudience,
+      wallet: creditResult.wallet,
+      currentCoins: updatedUser?.coins || 0,
+      currentCoinSellerCoins: updatedUser?.coinSellerCoins || 0,
+      history: historyRecord,
+    };
+  }
+
+  async verifyBladePayPayment(
+    userId: string,
+    orderId: string,
+    packageId?: string,
+    audienceRaw?: string,
+    gatewayHint?: 'bladepay' | 'usdt' | 'sunpay'
+  ) {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) throw new Error('orderId is required');
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: { $in: ['bladepay', 'usdt', 'sunpay'] },
+      $or: [{ mchOrderNo: cleanOrderId }, { platformOrderNo: cleanOrderId }],
+    });
+
+    if (orderDoc && orderDoc.userId.toString() !== userId.toString()) {
+      throw new Error('This order does not belong to the authenticated user');
+    }
+
+    const mchOrderNo = orderDoc?.mchOrderNo || cleanOrderId;
+    const resolvedGateway: 'bladepay' | 'usdt' | 'sunpay' =
+      (orderDoc?.gateway as 'bladepay' | 'usdt' | 'sunpay') ||
+      gatewayHint ||
+      (mchOrderNo.startsWith('BPUSDT_')
+        ? 'usdt'
+        : mchOrderNo.startsWith('SP_')
+        ? 'sunpay'
+        : 'bladepay');
+    const orderCountry = orderDoc?.mchId?.split(':')[1];
+
+    const existingHistory = await CoinHistory.findOne({
+      transactionId: mchOrderNo,
+      type: 'recharge',
+      status: { $nin: NON_COMPLETED_COIN_STATUSES },
+    });
+
+    if (existingHistory) {
+      const user = await User.findById(userId).select('coins beans coinSellerCoins');
+      return {
+        success: true,
+        message: 'Payment already processed',
+        transactionId: existingHistory.transactionId,
+        orderId: mchOrderNo,
+        addedCoins: existingHistory.amount,
+        currentCoins: user?.coins || 0,
+        currentCoinSellerCoins: user?.coinSellerCoins || 0,
+        alreadyProcessed: true,
+      };
+    }
+
+    const bpOrder = await this.queryBladePayOrder(mchOrderNo, resolvedGateway, orderCountry);
+
+    if (this.isBladePayOrderFailed(bpOrder)) {
+      if (orderDoc && orderDoc.status === 'pending') {
+        await GatewayOrder.updateOne({ _id: orderDoc._id, status: 'pending' }, { $set: { status: 'failed' } });
+      }
+      throw new Error(`Payment ${bpOrder.payinStateName || bpOrder.status || 'failed'}`);
+    }
+
+    if (!this.isBladePayOrderPaid(bpOrder)) {
+      throw new Error(`Order is not paid yet. Current status: ${bpOrder.status || bpOrder.payinStateName || 'PROCESSING'}`);
+    }
+
+    const paidAmount = Number(bpOrder.actualAmount || bpOrder.amount || 0);
+    return this.fulfillBladePayOrder({
+      mchOrderNo,
+      platformOrderNo: bpOrder.gatewayOrderNo ? String(bpOrder.gatewayOrderNo) : undefined,
+      utr: bpOrder.utr ? String(bpOrder.utr) : undefined,
+      paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+      userIdHint: userId,
+      packageIdHint: packageId,
+      audienceHint: audienceRaw,
+      gatewayHint: resolvedGateway,
+    });
+  }
+
+  async submitBladePayUtr(
+    userId: string,
+    orderId: string,
+    utr: string,
+    gatewayHint?: 'bladepay' | 'usdt' | 'sunpay'
+  ) {
+    const cleanOrderId = String(orderId || '').trim();
+    const cleanUtr = String(utr || '').trim();
+    if (!cleanOrderId || !cleanUtr) {
+      throw new Error('merchantOrderNo and utr are required');
+    }
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: { $in: ['bladepay', 'usdt', 'sunpay'] },
+      $or: [{ mchOrderNo: cleanOrderId }, { platformOrderNo: cleanOrderId }],
+    });
+    if (orderDoc && orderDoc.userId.toString() !== userId.toString()) {
+      throw new Error('This order does not belong to the authenticated user');
+    }
+
+    const mchOrderNo = orderDoc?.mchOrderNo || cleanOrderId;
+    const resolvedGateway: 'bladepay' | 'usdt' | 'sunpay' =
+      (orderDoc?.gateway as 'bladepay' | 'usdt' | 'sunpay') ||
+      gatewayHint ||
+      (mchOrderNo.startsWith('BPUSDT_')
+        ? 'usdt'
+        : mchOrderNo.startsWith('SP_')
+        ? 'sunpay'
+        : 'bladepay');
+    const orderCountry = orderDoc?.mchId?.split(':')[1];
+    const cfg = await this.getBladePayConfig(resolvedGateway, orderCountry);
+    this.assertBladePayCredentials(cfg);
+
+    try {
+      const response = await axios.post(
+        `${cfg.baseUrl}/merchant/api/payin/utr/submit`,
+        { merchantOrderNo: mchOrderNo, utr: cleanUtr },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${cfg.apiToken}`,
+          },
+          timeout: 15000,
+        }
+      );
+      return response.data?.data ?? response.data;
+    } catch (err: any) {
+      const errMsg = err?.response?.data?.msg || err?.message || 'Failed to submit UTR';
+      throw new Error(`${cfg.gatewayLabel} UTR error: ${errMsg}`);
+    }
+  }
+
+  async processBladePayCallback(
+    payload: Record<string, any>,
+    gatewayHint?: 'bladepay' | 'usdt' | 'sunpay'
+  ) {
+    if (!payload || !payload.merchantOrderNo || !payload.sign) {
+      throw new Error('Invalid gateway callback payload');
+    }
+
+    const mchOrderNo = String(payload.merchantOrderNo).trim();
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: { $in: ['bladepay', 'usdt', 'sunpay'] },
+      $or: [{ mchOrderNo }, ...(payload.gatewayOrderNo ? [{ platformOrderNo: String(payload.gatewayOrderNo) }] : [])],
+    });
+    const orderGateway: 'bladepay' | 'usdt' | 'sunpay' =
+      (orderDoc?.gateway as 'bladepay' | 'usdt' | 'sunpay') ||
+      gatewayHint ||
+      (mchOrderNo.startsWith('BPUSDT_')
+        ? 'usdt'
+        : mchOrderNo.startsWith('SP_')
+        ? 'sunpay'
+        : 'bladepay');
+    const cfg = await this.getBladePayConfig(orderGateway, orderDoc?.mchId?.split(':')[1]);
+
+    AppLogger.info(
+      `[CoinService: processBladePayCallback(${orderGateway})] order=${mchOrderNo}, payinState=${payload?.payinState}, status=${payload?.status}`
+    );
+
+    if (!this.verifyBladePayMd5Sign(payload, cfg.allCandidateTokens, payload.sign)) {
+      throw new Error(`Invalid signature from ${cfg.gatewayLabel} webhook`);
+    }
+
+    if (!this.isBladePayOrderPaid(payload)) {
+      if (this.isBladePayOrderFailed(payload)) {
+        await GatewayOrder.updateOne(
+          { gateway: { $in: ['bladepay', 'usdt', 'sunpay'] }, mchOrderNo, status: 'pending' },
+          { $set: { status: 'failed', callbackPayload: payload } }
+        ).catch(() => {});
+      }
+      return {
+        success: true,
+        message: `${cfg.gatewayLabel} callback received for non-paid status: ${payload.payinState ?? payload.status}`,
+      };
+    }
+
+    const paidAmount = Number(payload.actualAmount || payload.amount || 0);
+    return this.fulfillBladePayOrder({
+      mchOrderNo,
+      platformOrderNo: payload.gatewayOrderNo ? String(payload.gatewayOrderNo) : undefined,
+      utr: payload.utr ? String(payload.utr) : undefined,
+      paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+      mark: payload.mark ? String(payload.mark) : undefined,
+      gatewayHint: orderGateway,
+      callbackPayload: payload,
+      sourceLabel: 'Webhook',
+    });
+  }
+
+  async syncBladePayOrder(
+    orderOrGatewayNo: string,
+    gatewayHint?: 'bladepay' | 'usdt' | 'sunpay'
+  ) {
+    const cleanId = String(orderOrGatewayNo || '').trim();
+    if (!cleanId) throw new Error('orderId is required');
+
+    const orderDoc = await GatewayOrder.findOne({
+      gateway: { $in: ['bladepay', 'usdt', 'sunpay'] },
+      $or: [{ mchOrderNo: cleanId }, { platformOrderNo: cleanId }],
+    });
+
+    const mchOrderNo = orderDoc?.mchOrderNo || cleanId;
+    const resolvedGateway: 'bladepay' | 'usdt' | 'sunpay' =
+      (orderDoc?.gateway as 'bladepay' | 'usdt' | 'sunpay') ||
+      gatewayHint ||
+      (mchOrderNo.startsWith('BPUSDT_')
+        ? 'usdt'
+        : mchOrderNo.startsWith('SP_')
+        ? 'sunpay'
+        : 'bladepay');
+    const orderCountry = orderDoc?.mchId?.split(':')[1];
+    const gwLabel = resolvedGateway === 'sunpay' ? 'SunPay' : resolvedGateway === 'usdt' ? 'USDT Crypto' : 'BladePay';
+
+    const bpOrder = await this.queryBladePayOrder(mchOrderNo, resolvedGateway, orderCountry);
+
+    if (this.isBladePayOrderPaid(bpOrder)) {
+      const paidAmount = Number(bpOrder.actualAmount || bpOrder.amount || 0);
+      const fulfillRes = await this.fulfillBladePayOrder({
+        mchOrderNo,
+        platformOrderNo: bpOrder.gatewayOrderNo ? String(bpOrder.gatewayOrderNo) : undefined,
+        utr: bpOrder.utr ? String(bpOrder.utr) : undefined,
+        paidAmount: Number.isFinite(paidAmount) && paidAmount > 0 ? paidAmount : undefined,
+        gatewayHint: resolvedGateway,
+        sourceLabel: 'Synced by Admin',
+      });
+      return {
+        orderId: mchOrderNo,
+        gatewayOrderNo: bpOrder.gatewayOrderNo || null,
+        payinState: bpOrder.payinState,
+        paymentStatus: 'completed',
+        alreadyCompleted: Boolean(fulfillRes.alreadyProcessed),
+        justCredited: !fulfillRes.alreadyProcessed,
+        coins: fulfillRes.addedCoins,
+        message: fulfillRes.alreadyProcessed
+          ? 'This order was already completed and coins were credited.'
+          : `Order verified with ${gwLabel}! Successfully credited ${fulfillRes.addedCoins} coins to user.`,
+        bladePayOrder: bpOrder,
+      };
+    }
+
+    const failed = this.isBladePayOrderFailed(bpOrder);
+    if (failed && orderDoc && orderDoc.status === 'pending') {
+      await GatewayOrder.updateOne({ _id: orderDoc._id, status: 'pending' }, { $set: { status: 'failed' } });
+    }
+
+    return {
+      orderId: mchOrderNo,
+      gatewayOrderNo: bpOrder.gatewayOrderNo || null,
+      payinState: bpOrder.payinState,
+      paymentStatus: failed ? 'failed' : 'pending',
+      message: `Order status on ${gwLabel} is '${bpOrder.status || bpOrder.payinStateName || 'PROCESSING'}'. Payment not completed.`,
+      bladePayOrder: bpOrder,
+    };
+  }
 }

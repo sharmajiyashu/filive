@@ -1024,4 +1024,169 @@ export default (router: Router) => {
     res.setHeader('Content-Type', 'text/html');
     return res.status(200).send(html);
   });
+
+  // =========================================================================
+  // BLADEPAY / SILKPAY / SUNPAY (PK, BD, USDT Crypto & SunPay)
+  // =========================================================================
+
+  const parseAggregatorGateway = (raw: unknown): 'bladepay' | 'usdt' | 'sunpay' => {
+    const gw = String(raw || '').trim().toLowerCase();
+    if (gw === 'usdt') return 'usdt';
+    if (gw === 'sunpay') return 'sunpay';
+    return 'bladepay';
+  };
+
+  const handleBladePayCreateOrder = async (
+    req: any,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const packageId = req.body.packageId || req.body.package_id || req.body.id;
+      const audience = req.body.audience;
+      const returnUrl = req.body.returnUrl || req.body.return_url;
+      const gateway = forcedGateway || parseAggregatorGateway(req.body.gateway);
+      const countryCode = (req.body.countryCode || req.body.country_code || req.headers['x-country-code']) as
+        | string
+        | undefined;
+      if (!packageId) {
+        return ResponseWrapper.error(res, new Error('packageId is required'), 400);
+      }
+      const result = await coinService.createBladePayOrder(req.user.id, packageId, audience, 'app', {
+        gateway,
+        countryCode,
+        returnUrl,
+      });
+      const label = gateway === 'sunpay' ? 'SunPay' : gateway === 'usdt' ? 'USDT Crypto' : 'BladePay';
+      return ResponseWrapper.success(res, result, `${label} order created successfully`);
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  };
+
+  const handleBladePayVerifyPayment = async (
+    req: any,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const orderId = req.body.orderId || req.body.merchantOrderNo || req.body.orderNo || req.body.order_id;
+      const packageId = req.body.packageId || req.body.package_id;
+      const audience = req.body.audience;
+      const gateway = forcedGateway || (req.body.gateway ? parseAggregatorGateway(req.body.gateway) : undefined);
+      if (!orderId) {
+        return ResponseWrapper.error(res, new Error('orderId is required'), 400);
+      }
+      const result = await coinService.verifyBladePayPayment(
+        req.user.id,
+        orderId,
+        packageId,
+        audience,
+        gateway
+      );
+      return ResponseWrapper.success(res, result, result.message || 'Payment verified successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  };
+
+  const handleBladePaySubmitUtr = async (
+    req: any,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const orderId = req.body.merchantOrderNo || req.body.orderId || req.body.orderNo;
+      const utr = req.body.utr;
+      if (!orderId || !utr) {
+        return ResponseWrapper.error(res, new Error('merchantOrderNo and utr are required'), 400);
+      }
+      const result = await coinService.submitBladePayUtr(req.user.id, orderId, utr, forcedGateway);
+      return ResponseWrapper.success(res, result, 'UTR submitted successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  };
+
+  const handleBladePayCallback = async (
+    req: Request,
+    res: Response,
+    forcedGateway?: 'bladepay' | 'usdt' | 'sunpay'
+  ) => {
+    try {
+      const payload = req.body && Object.keys(req.body).length > 0 ? req.body : req.query;
+      await coinService.processBladePayCallback(payload as Record<string, any>, forcedGateway);
+      return res.status(200).type('text/plain').send('SUCCESS');
+    } catch (error: any) {
+      return res.status(400).type('text/plain').send(error?.message || 'Signature Error');
+    }
+  };
+
+  const renderGatewayReturnPage = (req: Request, res: Response) => {
+    const rawOrderId = (req.query.orderId || req.query.merchantOrderNo || req.query.order_id || '').toString();
+    const safeOrderId = rawOrderId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>FiLive Payment Status</title>
+  <style>
+    body { margin: 0; padding: 24px; background: #FAFAFB; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; color: #111827; }
+    .card { background: #FFFFFF; padding: 32px 24px; border-radius: 16px; box-shadow: 0 4px 24px rgba(0,0,0,0.06); text-align: center; max-width: 380px; width: 100%; }
+    .brand { font-size: 24px; font-weight: 800; color: #EF0083; margin-bottom: 16px; }
+    .title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+    .subtitle { font-size: 14px; color: #6B7280; line-height: 1.5; }
+    .order { margin-top: 14px; font-size: 12px; color: #4B5563; background: #F3F4F6; padding: 8px 12px; border-radius: 8px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">FiLive</div>
+    <div class="title">Payment Submitted</div>
+    <div class="subtitle">Please return to the FiLive app or website. Your coins will be credited automatically once payment is confirmed.</div>
+    ${safeOrderId ? `<div class="order">Order ID: ${safeOrderId}</div>` : ''}
+  </div>
+</body>
+</html>`;
+    res.setHeader('Content-Type', 'text/html');
+    return res.status(200).send(html);
+  };
+
+  coinRouter.post('/bladepay/create-order', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayCreateOrder(req, res)
+  );
+  coinRouter.post('/usdt/create-order', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayCreateOrder(req, res, 'usdt')
+  );
+  coinRouter.post('/sunpay/create-order', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayCreateOrder(req, res, 'sunpay')
+  );
+
+  coinRouter.post('/bladepay/verify-payment', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayVerifyPayment(req, res)
+  );
+  coinRouter.post('/usdt/verify-payment', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayVerifyPayment(req, res, 'usdt')
+  );
+  coinRouter.post('/sunpay/verify-payment', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePayVerifyPayment(req, res, 'sunpay')
+  );
+
+  coinRouter.post('/bladepay/submit-utr', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePaySubmitUtr(req, res)
+  );
+  coinRouter.post('/sunpay/submit-utr', appAuthMiddleware, (req: any, res: Response) =>
+    handleBladePaySubmitUtr(req, res, 'sunpay')
+  );
+
+  coinRouter.post('/bladepay/callback', (req: Request, res: Response) =>
+    handleBladePayCallback(req, res)
+  );
+  coinRouter.post('/sunpay/callback', (req: Request, res: Response) =>
+    handleBladePayCallback(req, res, 'sunpay')
+  );
+
+  coinRouter.get('/bladepay/return', renderGatewayReturnPage);
+  coinRouter.get('/sunpay/return', renderGatewayReturnPage);
 };

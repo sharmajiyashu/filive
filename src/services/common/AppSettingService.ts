@@ -182,6 +182,38 @@ export class AppSettingService {
     payment_gateway_googleplay_license_key: '',
     payment_gateway_googleplay_service_account_json: process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '',
     payment_gateway_googleplay_strict_verify: true,
+
+    // Payment Gateway Settings (BladePay / SilkPay - Pakistan & Bangladesh + USDT Crypto for Coin Sellers)
+    payment_gateway_bladepay_enabled: true,
+    payment_gateway_bladepay_mode: process.env.BLADEPAY_MODE || 'production',
+    payment_gateway_bladepay_base_url: process.env.BLADEPAY_BASE_URL || '',
+    payment_gateway_bladepay_api_token: process.env.BLADEPAY_API_TOKEN || '',
+    payment_gateway_bladepay_test_base_url: process.env.BLADEPAY_TEST_BASE_URL || '',
+    payment_gateway_bladepay_test_api_token: process.env.BLADEPAY_TEST_API_TOKEN || '',
+    payment_gateway_bladepay_notify_url:
+      process.env.BLADEPAY_NOTIFY_URL || 'https://filive.in/backend/v1/api/app/coins/bladepay/callback',
+    payment_gateway_bladepay_return_url:
+      process.env.BLADEPAY_RETURN_URL || 'https://filive.in/backend/v1/api/app/coins/bladepay/return',
+    payment_gateway_bladepay_country_configs: [] as any[],
+
+    // USDT Crypto via BladePay (All countries, Coin Sellers only)
+    payment_gateway_usdt_enabled: true,
+    payment_gateway_usdt_currency: process.env.BLADEPAY_USDT_CURRENCY || 'USDT',
+    payment_gateway_usdt_base_url: process.env.BLADEPAY_USDT_BASE_URL || '',
+    payment_gateway_usdt_api_token: process.env.BLADEPAY_USDT_API_TOKEN || '',
+
+    // Payment Gateway Settings (SunPay)
+    payment_gateway_sunpay_enabled: true,
+    payment_gateway_sunpay_mode: process.env.SUNPAY_MODE || 'production',
+    payment_gateway_sunpay_base_url: process.env.SUNPAY_BASE_URL || '',
+    payment_gateway_sunpay_api_token: process.env.SUNPAY_API_TOKEN || '',
+    payment_gateway_sunpay_test_base_url: process.env.SUNPAY_TEST_BASE_URL || 'http://localhost:4009',
+    payment_gateway_sunpay_test_api_token: process.env.SUNPAY_TEST_API_TOKEN || '',
+    payment_gateway_sunpay_notify_url:
+      process.env.SUNPAY_NOTIFY_URL || 'https://filive.in/backend/v1/api/app/coins/sunpay/callback',
+    payment_gateway_sunpay_return_url:
+      process.env.SUNPAY_RETURN_URL || 'https://filive.in/backend/v1/api/app/coins/sunpay/return',
+    payment_gateway_sunpay_country_configs: [] as any[],
   };
 
   async getSettings() {

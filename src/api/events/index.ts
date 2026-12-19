@@ -84,25 +84,14 @@ export default (io: Server): void => {
                                 await session.save();
                             }
 
-                            // Issue 7 & 8: Auto-cleanup active calls and live streams when host/user disconnects
+                            // Issue 7 & 8: Auto-cleanup active calls when user disconnects
+                            // (Live stream end-on-disconnect is handled in live.ts with a 30s reconnect grace window)
                             if (uid) {
                                 try {
                                     const { Container } = await import('typedi');
                                     const { CallService } = await import('../../services/app/CallService');
                                     const callService = Container.get(CallService);
                                     await callService.endUserActiveCalls(uid, 'disconnected');
-                                } catch (_) {}
-
-                                try {
-                                    const mongoose = await import('mongoose');
-                                    const Room = mongoose.default.model('Room');
-                                    const activeLiveRoom = await Room.findOne({ hostId: uid, status: 'live', roomType: 'livestream' });
-                                    if (activeLiveRoom) {
-                                        const { Container } = await import('typedi');
-                                        const { LiveStreamService } = await import('../../services/app/LiveStreamService');
-                                        const liveStreamService = Container.get(LiveStreamService);
-                                        await liveStreamService.endLiveStream(uid, activeLiveRoom.channelName);
-                                    }
                                 } catch (_) {}
                             }
                         }

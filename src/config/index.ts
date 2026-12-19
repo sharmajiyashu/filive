@@ -85,6 +85,27 @@ export default {
         pageUrl: process.env.NEKPAY_PAGE_URL || '',
         callbackIp: process.env.NEKPAY_CALLBACK_IP || '18.138.7.232',
     },
+    bladepay: {
+        mode: process.env.BLADEPAY_MODE || 'production',
+        baseUrl: process.env.BLADEPAY_BASE_URL || '',
+        apiToken: process.env.BLADEPAY_API_TOKEN || '',
+        testBaseUrl: process.env.BLADEPAY_TEST_BASE_URL || '',
+        testApiToken: process.env.BLADEPAY_TEST_API_TOKEN || '',
+        notifyUrl: process.env.BLADEPAY_NOTIFY_URL || '',
+        returnUrl: process.env.BLADEPAY_RETURN_URL || '',
+        usdtCurrency: process.env.BLADEPAY_USDT_CURRENCY || 'USDT',
+        usdtBaseUrl: process.env.BLADEPAY_USDT_BASE_URL || '',
+        usdtApiToken: process.env.BLADEPAY_USDT_API_TOKEN || '',
+    },
+    sunpay: {
+        mode: process.env.SUNPAY_MODE || 'production',
+        baseUrl: process.env.SUNPAY_BASE_URL || '',
+        apiToken: process.env.SUNPAY_API_TOKEN || '',
+        testBaseUrl: process.env.SUNPAY_TEST_BASE_URL || 'http://localhost:4009',
+        testApiToken: process.env.SUNPAY_TEST_API_TOKEN || '',
+        notifyUrl: process.env.SUNPAY_NOTIFY_URL || '',
+        returnUrl: process.env.SUNPAY_RETURN_URL || '',
+    },
     firebase: {
         /** Absolute or relative path to Firebase service account JSON file */
         serviceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || '',
