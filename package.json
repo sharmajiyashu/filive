@@ -18,6 +18,8 @@
     "seed:missing:prod": "node ./dist/seeders/seedMissingProduction.js",
     "seed:vip": "ts-node ./src/seeders/seedVipOnly.ts",
     "seed:profile": "ts-node ./src/seeders/profileOptionsSeeder.ts",
+    "export:packages": "ts-node ./src/scripts/exportCoinPackages.ts",
+    "export:packages:prod": "node ./dist/scripts/exportCoinPackages.js",
     "test": "echo \"Error: no test specified\" && exit 1",  
     "lint": "eslint src/**/*.ts",
     "lint:fix": "eslint src/**/*.ts --fix",
