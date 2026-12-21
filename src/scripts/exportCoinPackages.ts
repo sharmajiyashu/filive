@@ -16,7 +16,7 @@ import createDbConnection from '../api/loaders/db';
 import CoinPackage from '../models/CoinPackage';
 import PaymentMethod from '../models/PaymentMethod';
 import AppSetting from '../models/AppSetting';
-import ExchangeRateService from '../services/common/ExchangeRateService';
+import exchangeService from '../services/common/ExchangeRateService';
 
 /**
  * Exports all CoinPackage documents along with Google Play gateway & settings status
@@ -26,7 +26,6 @@ async function main() {
   try {
     await createDbConnection();
 
-    const exchangeService = ExchangeRateService.getInstance();
     try {
       await exchangeService.refreshRates();
     } catch {
