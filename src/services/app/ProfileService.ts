@@ -138,6 +138,7 @@ export class ProfileService {
       creatorId: userId,
       status: { $ne: 'rejected' },
     })
+      .sort({ createdAt: -1 })
       .populate('countryId')
       .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
 
@@ -154,12 +155,12 @@ export class ProfileService {
 
     const agencyHost = await AgencyHost.findOne({ userId, status: { $in: ['ACCEPTED', 'approved'] } });
     if (agencyHost) {
-      isAgencyHost = true;
-      isBecomeHost = true;
       const hostAgency = await Agency.findById(agencyHost.agencyId)
         .populate('countryId')
         .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
-      if (hostAgency) {
+      if (hostAgency && hostAgency.status === 'approved') {
+        isAgencyHost = true;
+        isBecomeHost = true;
         joinedAgency = hostAgency;
         becomeHostMessage = `You are a host under ${hostAgency.name}.`;
       }
@@ -613,6 +614,7 @@ export class ProfileService {
       creatorId: userId,
       status: { $ne: 'rejected' },
     })
+      .sort({ createdAt: -1 })
       .populate('countryId')
       .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
 
@@ -628,12 +630,12 @@ export class ProfileService {
 
     const agencyHost = await AgencyHost.findOne({ userId, status: { $in: ['ACCEPTED', 'approved'] } });
     if (agencyHost) {
-      isAgencyHost = true;
-      isBecomeHost = true;
       const hostAgency = await Agency.findById(agencyHost.agencyId)
         .populate('countryId')
         .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
-      if (hostAgency) {
+      if (hostAgency && hostAgency.status === 'approved') {
+        isAgencyHost = true;
+        isBecomeHost = true;
         joinedAgency = hostAgency;
         becomeHostMessage = `You are a host under ${hostAgency.name}.`;
       }

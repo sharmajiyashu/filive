@@ -17,7 +17,7 @@ import { calculateLocalPrice } from '../../utils/pricing';
 import mongoose from 'mongoose';
 import { AppSettingService } from '../common/AppSettingService';
 import { PaymentMethodService } from './PaymentMethodService';
-import { PaymentGatewayKey } from '../../models/PaymentMethod';
+import PaymentMethod, { PaymentGatewayKey } from '../../models/PaymentMethod';
 import GatewayOrder from '../../models/GatewayOrder';
 import { ExchangeRateService } from '../common/ExchangeRateService';
 import AppLogger from '../../api/loaders/logger';
@@ -647,15 +647,54 @@ export class CoinService {
       }
     }
 
-    await this.paymentMethodService.assertPaymentGatewayAllowed(
+    const usdPrice = Number(pkg.price || 0);
+    let discountPercent = 0;
+    if (gateway !== 'googleplay' && gateway !== 'applepay') {
+      const pmDoc = await PaymentMethod.findOne({ gateway }).select('discountPercent').lean();
+      if (pmDoc && typeof pmDoc.discountPercent === 'number' && pmDoc.discountPercent > 0) {
+        discountPercent = Math.min(50, pmDoc.discountPercent);
+      }
+    }
+    const effectiveUsdPrice =
+      discountPercent > 0
+        ? Number((usdPrice * (1 - discountPercent / 100)).toFixed(4))
+        : usdPrice;
+
+    let payableAmount: number | undefined;
+    if (effectiveUsdPrice > 0) {
+      try {
+        const userDoc = await User.findById(userId).select('countryId countryCode country mobile phoneNumber');
+        const userMobile = ((userDoc as any)?.mobile || (userDoc as any)?.phoneNumber || '').toString();
+        const identifier =
+          countryCodeOverride ||
+          userDoc?.countryId?.toString() ||
+          (userDoc?.countryCode || '').toString() ||
+          (userDoc?.country || '').toString() ||
+          userMobile;
+        const exchangeService = ExchangeRateService.getInstance();
+        const resolvedCountry = await exchangeService.resolveCountry(identifier);
+        const converted = exchangeService.convertPrice(
+          effectiveUsdPrice,
+          resolvedCountry.currencyCode,
+          resolvedCountry.currencySymbol,
+          resolvedCountry.exchangeRate
+        );
+        payableAmount = converted.localPrice;
+      } catch (_) {
+        payableAmount = effectiveUsdPrice;
+      }
+    }
+
+    const { method } = await this.paymentMethodService.assertPaymentGatewayAllowed(
       userId,
       gateway,
       audience,
       platform,
-      countryCodeOverride
+      countryCodeOverride,
+      payableAmount
     );
 
-    return { audience, pkg };
+    return { audience, pkg, method, discountPercent, effectiveUsdPrice };
   }
 
   async recharge(
@@ -825,7 +864,7 @@ export class CoinService {
     audienceRaw?: string,
     platform: 'app' | 'web' = 'app'
   ) {
-    const { audience, pkg } = await this.prepareRechargeContext(
+    const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       'razorpay',
@@ -846,7 +885,7 @@ export class CoinService {
 
     const user = await User.findById(userId);
     const exchangeService = ExchangeRateService.getInstance();
-    const usdPrice = Number(pkg.price);
+    const usdPrice = effectiveUsdPrice;
 
     // Resolve user's country
     const userMobile = ((user as any)?.mobile || (user as any)?.phoneNumber || '').toString();
@@ -888,7 +927,9 @@ export class CoinService {
         packageId: packageId.toString(),
         packageName: pkg.name,
         coins: String(pkg.coins),
-        originalUsdPrice: String(usdPrice),
+        originalUsdPrice: String(Number(pkg.price)),
+        discountPercent: String(discountPercent),
+        discountedUsdPrice: String(usdPrice),
         exchangeRate: String(localConverted.exchangeRate),
         localCurrency: userCountry.currencyCode,
         localAmount: String(localConverted.localPrice),
@@ -2026,7 +2067,7 @@ export class CoinService {
     audienceRaw?: string,
     platform: 'app' | 'web' = 'app'
   ) {
-    const { audience, pkg } = await this.prepareRechargeContext(
+    const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       'cashfree',
@@ -2055,7 +2096,7 @@ export class CoinService {
     // Order ID format: CF_{audience}_{packageId}_{timestamp}_{numericUserId}
     const orderId = `CF_${audience.slice(0, 1).toUpperCase()}_${packageId.toString().slice(-6)}_${Date.now()}_${user.userId || userId.slice(-4)}`;
     const exchangeService = ExchangeRateService.getInstance();
-    const usdPrice = Number(pkg.price);
+    const usdPrice = effectiveUsdPrice;
     const inrRate = exchangeService.getRate('INR');
     const inrAmount = exchangeService.roundLocalPrice(usdPrice * inrRate, 'INR');
     const orderAmount = inrAmount;
@@ -2084,7 +2125,9 @@ export class CoinService {
         packageId: packageId.toString(),
         audience,
         usdPrice: String(usdPrice),
-        originalUsdPrice: String(usdPrice),
+        originalUsdPrice: String(Number(pkg.price)),
+        discountPercent: String(discountPercent),
+        discountedUsdPrice: String(usdPrice),
         exchangeRate: String(inrRate),
         chargedCurrency: 'INR',
         chargedAmount: String(inrAmount),
@@ -2592,7 +2635,7 @@ export class CoinService {
     platform: 'app' | 'web' = 'app',
     overrides?: { payType?: string; pageUrl?: string; countryCode?: string }
   ) {
-    const { audience, pkg } = await this.prepareRechargeContext(
+    const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       'nekpay',
@@ -2605,7 +2648,7 @@ export class CoinService {
     if (!user) throw new Error('User not found');
 
     const exchangeService = ExchangeRateService.getInstance();
-    const usdPrice = Number(pkg.price);
+    const usdPrice = effectiveUsdPrice;
 
     const userMobile = ((user as any)?.mobile || (user as any)?.phoneNumber || '').toString();
     const countryIdentifier =
@@ -3467,7 +3510,7 @@ export class CoinService {
         ? 'sunpay'
         : 'bladepay';
 
-    const { audience, pkg } = await this.prepareRechargeContext(
+    const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       gatewayKey,
@@ -3480,7 +3523,7 @@ export class CoinService {
     if (!user) throw new Error('User not found');
 
     const exchangeService = ExchangeRateService.getInstance();
-    const usdPrice = Number(pkg.price);
+    const usdPrice = effectiveUsdPrice;
     if (!Number.isFinite(usdPrice) || usdPrice <= 0) {
       throw new Error('Coin package price must be greater than zero');
     }

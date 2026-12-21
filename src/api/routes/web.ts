@@ -9,6 +9,8 @@ import TeamApplication from '../../models/TeamApplication';
 import ContactMessage from '../../models/ContactMessage';
 import { CoinService } from '../../services/app/CoinService';
 import { PaymentMethodService } from '../../services/app/PaymentMethodService';
+import { LevelService } from '../../services/app/LevelService';
+import { ExchangeRateService } from '../../services/common/ExchangeRateService';
 import { UserService } from '../../services/app/UserService';
 import { AuthenticationService } from '../../services/common/AuthenticationService';
 import { EmailService } from '../../services/common/emailService';
@@ -163,7 +165,7 @@ export default (router: Router) => {
       }
 
       const user: any = await User.findOne(query)
-        .select('userId name email mobile profileImage profileImageUrl country isVerified isBlocked isCoinseller')
+        .select('userId name email mobile profileImage profileImageUrl country countryCode countryId nationality richCoins coins isVerified isBlocked isCoinseller')
         .lean();
 
       if (!user) {
@@ -197,6 +199,23 @@ export default (router: Router) => {
         displayName = `User ${user.userId || ''}`.trim() || 'FiLive User';
       }
 
+      // Resolve user's country & richLevel so website can auto-select region & filter gateways
+      const exchangeService = ExchangeRateService.getInstance();
+      const countryIdentifier =
+        user.countryId?.toString() ||
+        (user.countryCode || '').toString() ||
+        (user.country || '').toString() ||
+        (user.nationality || '').toString() ||
+        (user.mobile || '').toString();
+      const resolvedCountry = await exchangeService.resolveCountry(countryIdentifier || 'IN');
+
+      const levelService = Container.get(LevelService);
+      const richInfo = await levelService.getLevelInfoForCoins(
+        Number(user.richCoins || user.coins || 0),
+        'rich'
+      );
+      const richLevel = Number(richInfo?.currentLevel?.levelNumber || 0);
+
       return ResponseWrapper.success(
         res,
         {
@@ -204,7 +223,9 @@ export default (router: Router) => {
           userId: user.userId,
           name: displayName,
           avatar: avatarUrl,
-          country: user.country || 'Global',
+          country: resolvedCountry?.name || user.country || 'Global',
+          countryCode: resolvedCountry?.code || user.countryCode || 'IN',
+          richLevel,
           isVerified: user.isVerified || false,
           isCoinseller: Boolean(user.isCoinseller),
         },
@@ -221,12 +242,34 @@ export default (router: Router) => {
    */
   router.get('/payment-methods', async (req: Request, res: Response) => {
     try {
-      const countryCode = req.query.countryCode?.toString() || 'IN';
+      const lookupUserIdRaw = req.query.userId?.toString().trim();
+      let countryCode = req.query.countryCode?.toString() || 'IN';
+      let userRichLevel: number | undefined;
+      if (lookupUserIdRaw) {
+        const lookedUp = await findUserByFlexibleInput(lookupUserIdRaw);
+        if (lookedUp) {
+          countryCode =
+            (await paymentMethodService.resolveUserCountryCode(
+              lookedUp._id.toString(),
+              req.query.countryCode?.toString()
+            )) || countryCode;
+          userRichLevel = await paymentMethodService.resolveUserRichLevel(lookedUp._id.toString());
+        }
+      }
       const audienceRaw = (req.query.audience || 'website').toString().toLowerCase();
       const audience = ['seller', 'coinseller', 'coin_seller', 'coin-seller', 'trader'].includes(audienceRaw)
         ? 'seller'
         : 'website';
-      const result = await paymentMethodService.getAvailablePaymentMethods(countryCode, audience, 'web');
+      const amountRaw = req.query.amount !== undefined ? Number(req.query.amount) : undefined;
+      const amount = amountRaw !== undefined && Number.isFinite(amountRaw) && amountRaw > 0 ? amountRaw : undefined;
+      const result = await paymentMethodService.getAvailablePaymentMethods(
+        countryCode,
+        audience,
+        'web',
+        undefined,
+        amount,
+        userRichLevel
+      );
       return ResponseWrapper.success(res, result, 'Payment methods fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);

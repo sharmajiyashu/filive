@@ -119,6 +119,7 @@ export function formatPartyRoomSummary(
     isOwnRoom: hostIdStr === targetIdStr,
     isMine: currentIdStr ? hostIdStr === currentIdStr : hostIdStr === targetIdStr,
     isFollowingRoom: currentIdStr ? hostIdStr !== currentIdStr : false,
+    token: room.token || undefined,
   };
 }
 

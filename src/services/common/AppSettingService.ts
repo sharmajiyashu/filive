@@ -88,6 +88,12 @@ export class AppSettingService {
     website_permission_emails: ['filive@gmail.com'],
     website_recharge_enabled: true,
     website_contact_notifications_enabled: true,
+    // Recharge Promo First Card (App Recharge Screen)
+    recharge_promo_enabled: true,
+    recharge_promo_title: 'Official Website Recharge',
+    recharge_promo_subtitle: 'Extra savings & instant coins via website link',
+    recharge_promo_badge: '2-5% OFF',
+    recharge_promo_url: 'https://filive.in/wallet',
     // Connect With Us – Social Media Links
     social_facebook_url: '',
     social_instagram_url: '',

@@ -121,6 +121,10 @@ export class PaymentMethodService {
       displayName?: string;
       showInApp?: boolean | string;
       showInWeb?: boolean | string;
+      minAmount?: number | string | null;
+      maxAmount?: number | string | null;
+      minRichLevel?: number | string | null;
+      discountPercent?: number | string | null;
     }
   ) {
     const allowed: PaymentGatewayKey[] = [
@@ -175,6 +179,54 @@ export class PaymentMethodService {
         typeof data.showInWeb === 'string'
           ? data.showInWeb === 'true' || data.showInWeb === '1'
           : Boolean(data.showInWeb);
+    }
+
+    const parseAmountLimit = (val: unknown, label: string): number | null | undefined => {
+      if (val === undefined) return undefined;
+      if (val === null || String(val).trim() === '') return null;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < 0) {
+        throw new Error(`${label} must be a valid non-negative number`);
+      }
+      return num > 0 ? num : null;
+    };
+
+    const parsedMin = parseAmountLimit(data.minAmount, 'minAmount');
+    const parsedMax = parseAmountLimit(data.maxAmount, 'maxAmount');
+    if (parsedMin !== undefined) update.minAmount = parsedMin;
+    if (parsedMax !== undefined) update.maxAmount = parsedMax;
+
+    if (data.minRichLevel !== undefined) {
+      if (data.minRichLevel === null || String(data.minRichLevel).trim() === '') {
+        update.minRichLevel = null;
+      } else {
+        const lvl = Math.floor(Number(data.minRichLevel));
+        if (!Number.isFinite(lvl) || lvl < 0) {
+          throw new Error('minRichLevel must be a valid non-negative integer');
+        }
+        update.minRichLevel = lvl > 0 ? lvl : null;
+      }
+    }
+
+    if (data.discountPercent !== undefined) {
+      if (gateway === 'googleplay' || gateway === 'applepay') {
+        update.discountPercent = 0;
+      } else if (data.discountPercent === null || String(data.discountPercent).trim() === '') {
+        update.discountPercent = 0;
+      } else {
+        const pct = Number(data.discountPercent);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 50) {
+          throw new Error('discountPercent must be between 0 and 50');
+        }
+        update.discountPercent = Math.round(pct * 100) / 100;
+      }
+    }
+
+    const existing = await PaymentMethod.findOne({ gateway }).select('minAmount maxAmount');
+    const effectiveMin = parsedMin !== undefined ? parsedMin : existing?.minAmount ?? null;
+    const effectiveMax = parsedMax !== undefined ? parsedMax : existing?.maxAmount ?? null;
+    if (effectiveMin && effectiveMax && effectiveMin > effectiveMax) {
+      throw new Error('Minimum transaction amount cannot be greater than maximum transaction amount');
     }
 
     if (data.countries !== undefined) {

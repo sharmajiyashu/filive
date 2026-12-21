@@ -20,6 +20,7 @@ const HOST_SAFE_SELECT = '-password -fcmTokens -otp -mobile -email -whatsapp -ho
 @Service()
 export class LiveStreamService {
   private dailyCharmRankCache: { timestamp: number; earners: Map<string, number> } | null = null;
+  private roomTokenRefreshedAt = new Map<string, number>();
 
   constructor(@Inject() private levelService: LevelService) { }
 
@@ -82,6 +83,30 @@ export class LiveStreamService {
       privilegeExpiredTs,
       privilegeExpiredTs
     );
+  }
+
+  /**
+   * Ensures a live room always carries a fresh, non-expired Agora publisher token.
+   */
+  private async ensureFreshRoomToken(room: any, force = false): Promise<string> {
+    if (!room || !room.channelName) return room?.token || '';
+    const lastRefreshed = this.roomTokenRefreshedAt.get(room.channelName) || 0;
+    const isStale = !room.token || force || Date.now() - lastRefreshed > 45 * 60 * 1000;
+    if (!isStale) {
+      return room.token;
+    }
+    try {
+      const freshToken = this.generateAgoraToken(room.channelName, 0, 'publisher');
+      room.token = freshToken;
+      this.roomTokenRefreshedAt.set(room.channelName, Date.now());
+      if (room._id) {
+        await Room.updateOne({ _id: room._id }, { $set: { token: freshToken } }).catch(() => {});
+      }
+      return freshToken;
+    } catch (e: any) {
+      AppLogger.warn(`[LiveStreamService: ensureFreshRoomToken] Failed for ${room.channelName}: ${e?.message || e}`);
+      return room.token || '';
+    }
   }
 
   private normalizeChannelKey(channelName?: string): string {
@@ -1210,8 +1235,8 @@ export class LiveStreamService {
       }
     }
 
-    // 4. Fallback: if not found by channel or roomId, but hostId or requesterId is provided
-    if (!room && requesterOrHostId && mongoose.Types.ObjectId.isValid(requesterOrHostId)) {
+    // 4. Fallback: only if no channelName/roomId was specified, look up by hostId
+    if (!room && !clean && requesterOrHostId && mongoose.Types.ObjectId.isValid(requesterOrHostId)) {
       room = await Room.findOne({
         hostId: new mongoose.Types.ObjectId(requesterOrHostId),
         $or: [{ status: 'live' }, { roomType: 'party_room' }]
@@ -1229,7 +1254,10 @@ export class LiveStreamService {
       room.viewers = [];
       room.viewerCount = 0;
       room.joinedUsers = [];
+      await this.ensureFreshRoomToken(room, true);
       await room.save().catch((e: any) => AppLogger.warn(`[findRoomByChannelOrAny] Failed to revive status: ${e.message}`));
+    } else if (room) {
+      await this.ensureFreshRoomToken(room, false);
     }
 
     return room;
@@ -1723,6 +1751,8 @@ export class LiveStreamService {
         }
       }
     }
+
+    await this.ensureFreshRoomToken(liveStream, false);
 
     AppLogger.info(`[LiveStreamService: joinLiveStream] Populating hostId, profileImage, and theme for return payload`);
     const populatedStream = await Room.findById(liveStream._id)
@@ -2442,6 +2472,7 @@ export class LiveStreamService {
     if (liveStream.status === 'live') {
       await this.reconcileLiveViewers(liveStream);
     }
+    await this.ensureFreshRoomToken(liveStream, false);
     const populated = await Room.findById(liveStream._id)
       .populate(this.hostPopulate())
       .populate(this.seatPopulate());

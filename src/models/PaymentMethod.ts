@@ -20,6 +20,10 @@ export interface IPaymentMethod extends Document {
   isActive: boolean;
   showInApp: boolean;
   showInWeb: boolean;
+  minAmount?: number | null;
+  maxAmount?: number | null;
+  minRichLevel?: number | null;
+  discountPercent?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,6 +46,10 @@ const PaymentMethodSchema: Schema = new Schema(
     isActive: { type: Boolean, default: true },
     showInApp: { type: Boolean, default: true },
     showInWeb: { type: Boolean, default: true },
+    minAmount: { type: Number, default: null },
+    maxAmount: { type: Number, default: null },
+    minRichLevel: { type: Number, default: null },
+    discountPercent: { type: Number, default: 0 },
   },
   {
     timestamps: true,

@@ -40,7 +40,7 @@ export default (router: Router) => {
 
   announcementRouter.post('/', upload.single('media'), async (req: any, res: Response) => {
     try {
-      const { title, message, redirectUrl, audienceType, userId, mediaType } = req.body;
+      const { title, message, redirectUrl, buttonText, audienceType, userId, mediaType } = req.body;
       let mediaId: string | undefined;
 
       let resolvedMediaType: 'image' | 'video' | 'none' =
@@ -61,6 +61,7 @@ export default (router: Router) => {
         title,
         message,
         redirectUrl,
+        buttonText,
         audienceType: audienceType === 'specific_user' ? 'specific_user' : 'all',
         userId,
         mediaType: resolvedMediaType,

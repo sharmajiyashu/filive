@@ -6,8 +6,6 @@ import Message from '../../models/Message';
 import User from '../../models/User';
 import { getUserCountryAndLevels, toPlainObject } from '../../utils/userLookup';
 import { lastCompletedAgencyWeek } from '../../utils/istTime';
-import { addMinutes } from 'date-fns';
-import { CONSTANTS } from '../../config/constants';
 import AppLogger from '../../api/loaders/logger';
 import mongoose from 'mongoose';
 import { ChatService } from './ChatService';
@@ -63,7 +61,10 @@ export class AgencyService {
       const agencyById = await Agency.findById(identifier);
       if (agencyById) return agencyById;
 
-      const agencyByCreator = await Agency.findOne({ creatorId: identifier });
+      const agencyByCreator = await Agency.findOne({
+        creatorId: identifier,
+        status: { $ne: 'rejected' },
+      }).sort({ createdAt: -1 });
       if (agencyByCreator) return agencyByCreator;
     }
 
@@ -71,7 +72,10 @@ export class AgencyService {
     if (!Number.isNaN(numericId)) {
       const owner = await User.findOne({ userId: numericId });
       if (owner) {
-        const agency = await Agency.findOne({ creatorId: owner._id });
+        const agency = await Agency.findOne({
+          creatorId: owner._id,
+          status: { $ne: 'rejected' },
+        }).sort({ createdAt: -1 });
         if (agency) return agency;
       }
     }
@@ -160,14 +164,20 @@ export class AgencyService {
   }
 
   */ public async getAgencyDashboard(userId: string) {
-    let agency = await Agency.findOne({ creatorId: userId });
+    let agency = await Agency.findOne({
+      creatorId: userId,
+      status: { $ne: 'rejected' },
+    }).sort({ createdAt: -1 });
     if (!agency) {
       const hostMembership = await AgencyHost.findOne({
         userId,
         status: { $in: ['ACCEPTED', 'approved'] }
       });
       if (hostMembership) {
-        agency = await Agency.findById(hostMembership.agencyId);
+        const candidate = await Agency.findById(hostMembership.agencyId);
+        if (candidate && candidate.status !== 'rejected') {
+          agency = candidate;
+        }
       }
     }
     if (!agency) throw new Error('Agency not found for this user');
@@ -288,13 +298,6 @@ export class AgencyService {
     return base;
   }
 
-  private generateOTP(digits: number = 4): string {
-    if (digits === 4) return '1234'; // Default as per previous pattern
-    const min = Math.pow(10, digits - 1);
-    const max = Math.pow(10, digits) - 1;
-    return Math.floor(min + Math.random() * (max - min + 1)).toString();
-  }
-
   public async createAgency(userId: string, data: {
     name: string;
     countryId: string;
@@ -302,87 +305,105 @@ export class AgencyService {
     email?: string;
     description?: string;
   }) {
-    // Rule 8: A user who is already a host in an agency cannot create an agency
-    const existingHost = await AgencyHost.findOne({
-      userId: new mongoose.Types.ObjectId(userId),
+    const userObjectId = new mongoose.Types.ObjectId(userId);
+    const trimmedMobile = data.mobile?.trim() || '';
+
+    // Rule 8: A user who is already a host in an active (non-rejected) agency cannot create an agency
+    const existingHosts = await AgencyHost.find({
+      userId: userObjectId,
       status: { $in: ['ACCEPTED', 'approved'] },
-    });
-    if (existingHost) {
-      throw new Error('You are already a host in an agency. You cannot create an agency.');
+    }).select('agencyId');
+    if (existingHosts.length > 0) {
+      const activeAgencyExists = await Agency.exists({
+        _id: { $in: existingHosts.map((h) => h.agencyId) },
+        status: { $in: ['pending', 'approved'] },
+      });
+      if (activeAgencyExists) {
+        throw new Error('You are already a host in an agency. You cannot create an agency.');
+      }
     }
 
-    // Rule 8: A user cannot own more than one agency (pending or approved)
+    // Rule 8: A user cannot own more than one active/pending agency (rejected agencies allow re-creation)
     const existingUserAgency = await Agency.findOne({
-      creatorId: new mongoose.Types.ObjectId(userId),
+      creatorId: userObjectId,
       status: { $in: ['pending', 'approved'] },
     });
     if (existingUserAgency) {
-      throw new Error('You already have an existing agency registered or pending approval.');
+      throw new Error('You already have an existing agency registered.');
     }
 
-    const existing = await Agency.findOne({ mobile: data.mobile });
-    if (existing && existing.isVerified) {
-      throw new Error('Agency with this mobile already exists and is verified');
+    // Only conflict with active/pending agencies on mobile; rejected agencies never block re-creation
+    const existingMobileAgency = await Agency.findOne({
+      mobile: trimmedMobile,
+      status: { $in: ['pending', 'approved'] },
+    });
+    if (existingMobileAgency) {
+      throw new Error('Agency with this mobile already exists.');
     }
 
-    const otp = this.generateOTP();
-    const otpExpires = addMinutes(new Date(), CONSTANTS.OTP_EXPIRY_MINUTES);
-
-    let agency;
-    if (existing) {
-      // Update existing unverified agency
-      existing.name = data.name;
-      existing.countryId = new mongoose.Types.ObjectId(data.countryId);
-      existing.email = data.email || '';
-      existing.description = data.description || '';
-      existing.otp = otp;
-      existing.otpExpires = otpExpires;
-      existing.creatorId = new mongoose.Types.ObjectId(userId);
-      await existing.save();
-      agency = existing;
-    } else {
-      let agencyCode = `AG${Math.floor(100000 + Math.random() * 900000)}`;
-      for (let i = 0; i < 5; i++) {
-        const exists = await Agency.findOne({ agencyCode }).select('_id').lean();
-        if (!exists) break;
-        agencyCode = `AG${Math.floor(100000 + Math.random() * 900000)}`;
-      }
-
-      agency = await Agency.create({
-        name: data.name,
-        countryId: new mongoose.Types.ObjectId(data.countryId),
-        mobile: data.mobile,
-        email: data.email || '',
-        description: data.description || '',
-        creatorId: new mongoose.Types.ObjectId(userId),
-        agencyCode,
-        otp,
-        otpExpires,
-        isVerified: false,
-      });
+    let agencyCode = `AG${Math.floor(100000 + Math.random() * 900000)}`;
+    for (let i = 0; i < 5; i++) {
+      const exists = await Agency.findOne({ agencyCode }).select('_id').lean();
+      if (!exists) break;
+      agencyCode = `AG${Math.floor(100000 + Math.random() * 900000)}`;
     }
 
-    // Mock: Send OTP via SMS
-    AppLogger.info(`Sending Agency Verification OTP ${otp} to ${data.mobile}`);
+    const agency = await Agency.create({
+      name: data.name.trim(),
+      countryId: new mongoose.Types.ObjectId(data.countryId),
+      mobile: trimmedMobile,
+      email: data.email?.trim() || '',
+      description: data.description?.trim() || '',
+      creatorId: userObjectId,
+      agencyCode,
+      status: 'approved',
+      isVerified: true,
+    });
+
+    // Automatically add owner as accepted Self-Host so Agency Data works immediately
+    await AgencyHost.findOneAndUpdate(
+      { agencyId: agency._id, userId: userObjectId },
+      {
+        agencyId: agency._id,
+        userId: userObjectId,
+        status: 'ACCEPTED',
+        requestedBy: 'AGENCY',
+        isOpened: true,
+        isVerified: true,
+        verifiedAt: new Date(),
+      },
+      { upsert: true, new: true }
+    );
+
+    AppLogger.info(`Created and auto-approved agency ${agency._id} (${agencyCode}) for user ${userId}`);
 
     return {
       agencyId: agency._id,
-      message: 'OTP sent to mobile number'
+      agency,
+      status: agency.status,
+      isVerified: true,
+      message: 'Agency created and approved successfully',
     };
   }
 
   public async verifyAgency(agencyId: string, otp: string) {
-    const agency = await Agency.findOne({
-      _id: agencyId,
-      otp,
-      otpExpires: { $gt: new Date() }
-    });
-
+    const agency = await Agency.findById(agencyId);
     if (!agency) {
+      throw new Error('Agency not found');
+    }
+    if (agency.status === 'rejected') {
+      throw new Error('This agency has been rejected');
+    }
+    if (agency.isVerified && agency.status === 'approved') {
+      return agency;
+    }
+
+    if (!agency.otp || agency.otp !== otp || !agency.otpExpires || agency.otpExpires <= new Date()) {
       throw new Error('Invalid or expired OTP');
     }
 
     agency.isVerified = true;
+    agency.status = 'approved';
     agency.otp = undefined;
     agency.otpExpires = undefined;
     await agency.save();
@@ -413,7 +434,11 @@ export class AgencyService {
   }
 
   public async getMyAgency(userId: string) {
-    let agency = await Agency.findOne({ creatorId: userId })
+    let agency = await Agency.findOne({
+      creatorId: userId,
+      status: { $ne: 'rejected' },
+    })
+      .sort({ createdAt: -1 })
       .populate('countryId')
       .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
 
@@ -423,9 +448,12 @@ export class AgencyService {
         status: { $in: ['ACCEPTED', 'approved'] }
       });
       if (hostMembership) {
-        agency = await Agency.findById(hostMembership.agencyId)
+        const candidate = await Agency.findById(hostMembership.agencyId)
           .populate('countryId')
           .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
+        if (candidate && candidate.status !== 'rejected') {
+          agency = candidate;
+        }
       }
     }
 
@@ -479,7 +507,10 @@ export class AgencyService {
   public async addHostToAgency(agencyId: string, adminUserId: string, targetUserId: string, verificationCode: string) {
     let agency = mongoose.Types.ObjectId.isValid(agencyId) ? await Agency.findById(agencyId) : null;
     if (!agency) {
-      agency = await Agency.findOne({ creatorId: adminUserId });
+      agency = await Agency.findOne({
+        creatorId: adminUserId,
+        status: { $ne: 'rejected' },
+      }).sort({ createdAt: -1 });
     }
     if (!agency) {
       throw new Error('Agency not found');
@@ -1000,7 +1031,10 @@ export class AgencyService {
 
     let resolvedAgencyId = agencyId;
     if (!resolvedAgencyId) {
-      const owned = await Agency.findOne({ creatorId: adminUserId });
+      const owned = await Agency.findOne({
+        creatorId: adminUserId,
+        status: { $ne: 'rejected' },
+      }).sort({ createdAt: -1 });
       if (owned) {
         resolvedAgencyId = owned._id.toString();
       } else {
@@ -1010,7 +1044,9 @@ export class AgencyService {
     }
 
     if (resolvedAgencyId) {
-      const agencyQuery = mongoose.Types.ObjectId.isValid(resolvedAgencyId) ? { _id: resolvedAgencyId } : { creatorId: resolvedAgencyId };
+      const agencyQuery = mongoose.Types.ObjectId.isValid(resolvedAgencyId)
+        ? { _id: resolvedAgencyId }
+        : { creatorId: resolvedAgencyId, status: { $ne: 'rejected' } };
       const agencyDoc = await Agency.findOne(agencyQuery)
         .populate('countryId')
         .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
@@ -1111,7 +1147,11 @@ export class AgencyService {
       throw new Error('User not found');
     }
 
-    const agency = await Agency.findOne({ creatorId: user._id })
+    const agency = await Agency.findOne({
+      creatorId: user._id,
+      status: { $ne: 'rejected' },
+    })
+      .sort({ createdAt: -1 })
       .populate('countryId')
       .populate('creatorId', 'name profileImage userId');
 
@@ -1145,7 +1185,10 @@ export class AgencyService {
       throw new Error('Agency user not found');
     }
 
-    const agency = await Agency.findOne({ creatorId: owner._id });
+    const agency = await Agency.findOne({
+      creatorId: owner._id,
+      status: { $ne: 'rejected' },
+    }).sort({ createdAt: -1 });
     if (!agency) {
       throw new Error('No agency found for this user');
     }

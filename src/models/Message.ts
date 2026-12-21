@@ -58,7 +58,9 @@ export interface IAnnouncementMessageMetadata {
   announcementId: string;
   title: string;
   redirectUrl?: string;
+  buttonText?: string;
   mediaType?: 'image' | 'video' | 'none';
+  mediaUrl?: string;
 }
 
 export interface IMessage extends Document {

@@ -48,7 +48,7 @@ export default (router: Router) => {
     try {
       const userId = req.user.id;
       const result = await agencyService.createAgency(userId, req.body);
-      return ResponseWrapper.success(res, result, 'OTP sent to mobile number');
+      return ResponseWrapper.success(res, result, 'Agency created and approved successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
     }

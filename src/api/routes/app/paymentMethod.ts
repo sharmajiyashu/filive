@@ -51,11 +51,17 @@ export default (router: Router) => {
         countryFromQuery
       );
 
+      const amountRaw = req.query.amount !== undefined ? Number(req.query.amount) : undefined;
+      const amount = amountRaw !== undefined && Number.isFinite(amountRaw) && amountRaw > 0 ? amountRaw : undefined;
+      const userRichLevel = await paymentMethodService.resolveUserRichLevel(req.user?.id);
+
       const methods = await paymentMethodService.getAvailablePaymentMethods(
         countryCode,
         audience,
         'app',
-        devicePlatform
+        devicePlatform,
+        amount,
+        userRichLevel
       );
 
       return ResponseWrapper.success(

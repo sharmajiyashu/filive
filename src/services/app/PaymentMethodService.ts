@@ -1,4 +1,4 @@
-import { Service, Inject } from 'typedi';
+import { Service, Inject, Container } from 'typedi';
 import PaymentMethod, {
   PaymentGatewayKey,
   PaymentTargetAudience,
@@ -6,6 +6,7 @@ import PaymentMethod, {
 import User from '../../models/User';
 import Country from '../../models/Country';
 import { AppSettingService } from '../common/AppSettingService';
+import { LevelService } from './LevelService';
 
 const GATEWAY_SETTING_KEYS: Record<PaymentGatewayKey, string> = {
   razorpay: 'payment_gateway_razorpay_enabled',
@@ -24,6 +25,20 @@ export class PaymentMethodService {
   constructor(
     @Inject() private appSettingService: AppSettingService
   ) { }
+
+  public async resolveUserRichLevel(userId?: string): Promise<number> {
+    if (!userId) return 0;
+    try {
+      const user = await User.findById(userId).select('richCoins coins').lean();
+      if (!user) return 0;
+      const richCoins = Number((user as any).richCoins || user.coins || 0);
+      const levelService = Container.get(LevelService);
+      const info = await levelService.getLevelInfoForCoins(richCoins, 'rich');
+      return Number(info?.currentLevel?.levelNumber || 0);
+    } catch {
+      return 0;
+    }
+  }
 
   public async resolveUserCountryCode(userId?: string, countryCode?: string): Promise<string | undefined> {
     if (countryCode && countryCode.trim() !== '') {
@@ -180,7 +195,9 @@ export class PaymentMethodService {
     countryCode?: string,
     audience: 'user' | 'seller' | 'website' = 'user',
     platform: 'app' | 'web' = 'app',
-    devicePlatform?: string
+    devicePlatform?: string,
+    amount?: number,
+    userRichLevel?: number
   ) {
     await this.ensureDefaults();
     const code = countryCode?.trim().toUpperCase();
@@ -255,6 +272,31 @@ export class PaymentMethodService {
         continue;
       }
 
+      const minAmount =
+        typeof method.minAmount === 'number' && method.minAmount > 0 ? method.minAmount : null;
+      const maxAmount =
+        typeof method.maxAmount === 'number' && method.maxAmount > 0 ? method.maxAmount : null;
+      const minRichLevel =
+        typeof method.minRichLevel === 'number' && method.minRichLevel > 0
+          ? method.minRichLevel
+          : null;
+      const isStoreIap = gw === 'googleplay' || gw === 'applepay';
+      const discountPercent =
+        !isStoreIap && typeof method.discountPercent === 'number' && method.discountPercent > 0
+          ? Math.min(50, method.discountPercent)
+          : 0;
+
+      if (minRichLevel !== null && userRichLevel !== undefined && userRichLevel < minRichLevel) {
+        continue;
+      }
+
+      if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+        const discountedAmount =
+          discountPercent > 0 ? amount * (1 - discountPercent / 100) : amount;
+        if (minAmount !== null && discountedAmount < minAmount) continue;
+        if (maxAmount !== null && discountedAmount > maxAmount) continue;
+      }
+
       available.push({
         gateway: method.gateway,
         displayName: method.displayName,
@@ -262,6 +304,10 @@ export class PaymentMethodService {
         countries: method.countries,
         showInApp: method.showInApp !== false,
         showInWeb: method.showInWeb !== false,
+        minAmount,
+        maxAmount,
+        minRichLevel,
+        discountPercent,
       });
     }
 
@@ -276,7 +322,8 @@ export class PaymentMethodService {
     gateway: PaymentGatewayKey,
     audience: 'user' | 'seller' | 'website' = 'user',
     platform: 'app' | 'web' = 'app',
-    countryCodeOverride?: string
+    countryCodeOverride?: string,
+    transactionAmount?: number
   ) {
     await this.ensureDefaults();
 
@@ -351,6 +398,26 @@ export class PaymentMethodService {
       (await this.isGatewayDisabledForCountry('payment_gateway_sunpay_country_configs', countryCode))
     ) {
       throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
+    }
+
+    if (typeof method.minRichLevel === 'number' && method.minRichLevel > 0) {
+      const userRichLevel = await this.resolveUserRichLevel(userId);
+      if (userRichLevel < method.minRichLevel) {
+        throw new Error(
+          `${method.displayName} requires Rich Level ${method.minRichLevel} or above`
+        );
+      }
+    }
+
+    if (typeof transactionAmount === 'number' && Number.isFinite(transactionAmount) && transactionAmount > 0) {
+      const minAmt = typeof method.minAmount === 'number' && method.minAmount > 0 ? method.minAmount : null;
+      const maxAmt = typeof method.maxAmount === 'number' && method.maxAmount > 0 ? method.maxAmount : null;
+      if (minAmt !== null && transactionAmount < minAmt) {
+        throw new Error(`${method.displayName} requires a minimum transaction amount of ${minAmt}`);
+      }
+      if (maxAmt !== null && transactionAmount > maxAmt) {
+        throw new Error(`${method.displayName} allows a maximum transaction amount of ${maxAmt}`);
+      }
     }
 
     return { countryCode, method };

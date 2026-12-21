@@ -2,6 +2,7 @@ import { Service, Container } from 'typedi';
 import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 import Announcement from '../../models/Announcement';
+import Media from '../../models/Media';
 import User from '../../models/User';
 import Message from '../../models/Message';
 import Chat from '../../models/Chat';
@@ -107,19 +108,54 @@ export class AnnouncementService {
     };
   }
 
+  /** Normalize external/deep-link redirect URLs so mobile links launch reliably. */
+  private normalizeRedirectUrl(raw?: string): string | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    if (/^(https?:\/\/|filive:\/\/)/i.test(trimmed)) {
+      return trimmed;
+    }
+    return `https://${trimmed}`;
+  }
+
+  /** Append userId query parameter onto web redirect URLs per recipient when missing. */
+  private appendUserIdToRedirectUrl(rawUrl: string | undefined, userIdentifier?: string | number): string {
+    const clean = (rawUrl || '').trim();
+    if (!clean || !userIdentifier) return clean;
+    if (!/^https?:\/\//i.test(clean)) return clean;
+    try {
+      const parsed = new URL(clean);
+      if (!parsed.searchParams.has('userId') && !parsed.searchParams.has('user_id') && !parsed.searchParams.has('uid')) {
+        parsed.searchParams.set('userId', String(userIdentifier));
+      }
+      return parsed.toString();
+    } catch {
+      return clean;
+    }
+  }
+
   private async deliverToChat(
     announcement: any,
     targetUserIds: string[],
     systemSenderId: string
   ) {
     const mediaIds = announcement.mediaId ? [announcement.mediaId] : [];
-    const metadata = {
-      type: 'announcement' as const,
-      announcementId: announcement._id.toString(),
-      title: announcement.title,
-      redirectUrl: announcement.redirectUrl || '',
-      mediaType: announcement.mediaType || 'none',
-    };
+    let resolvedMediaUrl = '';
+    if (announcement.mediaId) {
+      const mediaDoc = await Media.findById(announcement.mediaId).select('url').lean();
+      resolvedMediaUrl = mediaDoc?.url || '';
+    }
+    const normalizedRedirectUrl = this.normalizeRedirectUrl(announcement.redirectUrl) || '';
+
+    const recipientUsers = await User.find({ _id: { $in: targetUserIds } })
+      .select('_id userId')
+      .lean();
+    const numericIdMap = new Map<string, string>(
+      recipientUsers.map((u: any) => [
+        u._id.toString(),
+        u.userId ? String(u.userId) : u._id.toString(),
+      ])
+    );
 
     const batchSize = 50;
     for (let i = 0; i < targetUserIds.length; i += batchSize) {
@@ -130,6 +166,21 @@ export class AnnouncementService {
             if (targetUserId === systemSenderId) return;
             const chat = await this.chatService.getOrCreateSingleChat(systemSenderId, targetUserId);
             if (!chat) return;
+
+            const userSpecificRedirectUrl = this.appendUserIdToRedirectUrl(
+              normalizedRedirectUrl,
+              numericIdMap.get(targetUserId) || targetUserId
+            );
+
+            const metadata = {
+              type: 'announcement' as const,
+              announcementId: announcement._id.toString(),
+              title: announcement.title,
+              redirectUrl: userSpecificRedirectUrl,
+              buttonText: announcement.buttonText || '',
+              mediaType: announcement.mediaType || 'none',
+              mediaUrl: resolvedMediaUrl,
+            };
 
             const message = await Message.create({
               chatId: chat._id,
@@ -169,6 +220,7 @@ export class AnnouncementService {
     title: string;
     message: string;
     redirectUrl?: string;
+    buttonText?: string;
     audienceType: 'all' | 'specific_user';
     userId?: string;
     mediaType?: 'image' | 'video' | 'none';
@@ -191,10 +243,12 @@ export class AnnouncementService {
     let mediaType: 'image' | 'video' | 'none' = opts.mediaType || 'none';
     if (!opts.mediaId) mediaType = 'none';
 
+    const normalizedRedirectUrl = this.normalizeRedirectUrl(opts.redirectUrl);
     const announcement = await Announcement.create({
       title: opts.title.trim(),
       message: opts.message.trim(),
-      redirectUrl: opts.redirectUrl?.trim() || undefined,
+      redirectUrl: normalizedRedirectUrl,
+      buttonText: opts.buttonText?.trim() || undefined,
       audienceType,
       userId: audienceType === 'specific_user' ? opts.userId : undefined,
       mediaType,
@@ -217,13 +271,21 @@ export class AnnouncementService {
     setImmediate(async () => {
       try {
         await this.deliverToChat(announcement, targetUserIds, systemSenderId);
+        let pushRedirectUrl = announcement.redirectUrl || '';
+        if (audienceType === 'specific_user' && targetUserIds.length === 1 && pushRedirectUrl) {
+          const singleUser = await User.findById(targetUserIds[0]).select('userId').lean();
+          pushRedirectUrl = this.appendUserIdToRedirectUrl(
+            pushRedirectUrl,
+            singleUser?.userId ? String(singleUser.userId) : targetUserIds[0]
+          );
+        }
         await this.pushService.notifyUsers(audienceType === 'all' ? 'all' : targetUserIds, {
           title: announcement.title,
           body: announcement.message,
           data: {
             type: 'announcement',
             announcementId: announcement._id.toString(),
-            redirectUrl: announcement.redirectUrl || '',
+            redirectUrl: pushRedirectUrl,
           },
         });
       } catch (err: any) {
@@ -247,6 +309,7 @@ export class AnnouncementService {
       title?: string;
       message?: string;
       redirectUrl?: string;
+      buttonText?: string;
       status?: 'active' | 'inactive';
       mediaType?: 'image' | 'video' | 'none';
       mediaId?: string;
@@ -258,7 +321,12 @@ export class AnnouncementService {
 
     if (data.title !== undefined) announcement.title = data.title;
     if (data.message !== undefined) announcement.message = data.message;
-    if (data.redirectUrl !== undefined) announcement.redirectUrl = data.redirectUrl;
+    if (data.redirectUrl !== undefined) {
+      announcement.redirectUrl = this.normalizeRedirectUrl(data.redirectUrl);
+    }
+    if (data.buttonText !== undefined) {
+      announcement.buttonText = data.buttonText.trim() || undefined;
+    }
     if (data.status === 'active' || data.status === 'inactive') announcement.status = data.status;
     if (data.mediaType) announcement.mediaType = data.mediaType;
     if (data.mediaId !== undefined) {

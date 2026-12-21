@@ -214,9 +214,12 @@ export class AgencyService {
     const creator = await User.findById(data.creatorId);
     if (!creator) throw new Error('Selected user not found');
 
-    const existingAgency = await Agency.findOne({ creatorId: data.creatorId });
+    const existingAgency = await Agency.findOne({
+      creatorId: data.creatorId,
+      status: { $in: ['pending', 'approved'] },
+    });
     if (existingAgency) {
-      throw new Error('This user already has an agency');
+      throw new Error('This user already has an active agency');
     }
 
     const country = await Country.findById(data.countryId);
@@ -252,6 +255,20 @@ export class AgencyService {
       status: 'approved',
       isVerified: true,
     });
+
+    await AgencyHost.findOneAndUpdate(
+      { agencyId: agency._id, userId: data.creatorId },
+      {
+        agencyId: agency._id,
+        userId: data.creatorId,
+        status: 'ACCEPTED',
+        requestedBy: 'AGENCY',
+        isOpened: true,
+        isVerified: true,
+        verifiedAt: new Date(),
+      },
+      { upsert: true, new: true }
+    );
 
     return this.getAgencyDetails(agency._id.toString());
   }
@@ -305,9 +322,21 @@ export class AgencyService {
       throw new Error('Agency not found');
     }
 
-    agency.status = status;
     if (status === 'approved') {
+      const otherActiveAgency = await Agency.findOne({
+        creatorId: agency.creatorId,
+        _id: { $ne: agency._id },
+        status: { $in: ['pending', 'approved'] },
+      });
+      if (otherActiveAgency) {
+        throw new Error('This user already owns another active agency');
+      }
+
+      agency.status = 'approved';
       agency.isVerified = true;
+      if (!agency.agencyCode) {
+        agency.agencyCode = await this.generateAgencyCode();
+      }
 
       // Rule 5: Automatically add Agency Owner as an accepted Self-Host in the agency
       if (agency.creatorId) {
@@ -325,6 +354,22 @@ export class AgencyService {
           { upsert: true, new: true }
         );
       }
+    } else {
+      agency.status = 'rejected';
+      agency.isVerified = false;
+      // Detach active/pending host links of the rejected agency so owner/hosts are not stuck
+      await AgencyHost.updateMany(
+        {
+          agencyId: agency._id,
+          status: { $in: ['ACCEPTED', 'PENDING', 'approved'] },
+        },
+        {
+          $set: {
+            status: 'REJECTED',
+            isVerified: false,
+          },
+        }
+      );
     }
     await agency.save();
 
