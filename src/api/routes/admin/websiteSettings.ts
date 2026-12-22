@@ -72,6 +72,12 @@ export default (router: Router) => {
         'https://play.google.com/store/apps/details?id=com.app.filive&pcampaignid=web_share';
       const appStoreUrl = settings.app_store_url ?? '';
       const appgalleryUrl = settings.appgallery_url ?? '';
+      const rechargePromoEnabled = settings.recharge_promo_enabled !== false;
+      const rechargePromoTitle = settings.recharge_promo_title ?? 'Official Website Recharge';
+      const rechargePromoSubtitle =
+        settings.recharge_promo_subtitle ?? 'Extra savings & instant coins via website link';
+      const rechargePromoBadge = settings.recharge_promo_badge ?? '2-4% OFF';
+      const rechargePromoUrl = settings.recharge_promo_url ?? 'https://filive.in/wallet';
 
       return ResponseWrapper.success(
         res,
@@ -84,6 +90,11 @@ export default (router: Router) => {
             play_store_url: playStoreUrl,
             app_store_url: appStoreUrl,
             appgallery_url: appgalleryUrl,
+            recharge_promo_enabled: rechargePromoEnabled,
+            recharge_promo_title: rechargePromoTitle,
+            recharge_promo_subtitle: rechargePromoSubtitle,
+            recharge_promo_badge: rechargePromoBadge,
+            recharge_promo_url: rechargePromoUrl,
           },
           currentUser: {
             email: userEmail,
@@ -131,12 +142,18 @@ export default (router: Router) => {
         play_store_url,
         app_store_url,
         appgallery_url,
+        recharge_promo_enabled,
+        recharge_promo_title,
+        recharge_promo_subtitle,
+        recharge_promo_badge,
+        recharge_promo_url,
       } = req.body;
 
       const storeLinks: Array<[string, any]> = [
         ['play_store_url', play_store_url],
         ['app_store_url', app_store_url],
         ['appgallery_url', appgallery_url],
+        ['recharge_promo_url', recharge_promo_url],
       ];
       for (const [key, rawVal] of storeLinks) {
         if (rawVal === undefined) continue;
@@ -169,6 +186,25 @@ export default (router: Router) => {
         );
       }
 
+      if (recharge_promo_enabled !== undefined) {
+        const promoBool =
+          typeof recharge_promo_enabled === 'string'
+            ? recharge_promo_enabled.trim().toLowerCase() === 'true' ||
+              recharge_promo_enabled.trim() === '1'
+            : Boolean(recharge_promo_enabled);
+        await appSettingService.updateSetting('recharge_promo_enabled', promoBool);
+      }
+
+      const promoTextUpdates: Array<[string, any]> = [
+        ['recharge_promo_title', recharge_promo_title],
+        ['recharge_promo_subtitle', recharge_promo_subtitle],
+        ['recharge_promo_badge', recharge_promo_badge],
+      ];
+      for (const [key, rawVal] of promoTextUpdates) {
+        if (rawVal === undefined) continue;
+        await appSettingService.updateSetting(key, String(rawVal).trim());
+      }
+
       if (Array.isArray(website_permission_emails)) {
         const cleaned = Array.from(
           new Set(
@@ -196,6 +232,12 @@ export default (router: Router) => {
           play_store_url: updated.play_store_url ?? '',
           app_store_url: updated.app_store_url ?? '',
           appgallery_url: updated.appgallery_url ?? '',
+          recharge_promo_enabled: updated.recharge_promo_enabled !== false,
+          recharge_promo_title: updated.recharge_promo_title ?? 'Official Website Recharge',
+          recharge_promo_subtitle:
+            updated.recharge_promo_subtitle ?? 'Extra savings & instant coins via website link',
+          recharge_promo_badge: updated.recharge_promo_badge ?? '2-4% OFF',
+          recharge_promo_url: updated.recharge_promo_url ?? 'https://filive.in/wallet',
         },
         'Website settings updated successfully'
       );

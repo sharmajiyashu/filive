@@ -91,7 +91,10 @@ export class CoinService {
 
       const localPrice = converted.localPrice;
       const exchangeRate = converted.exchangeRate;
-      const discountPercent = Math.min(Math.round(((pkg.coins - (usdPrice * 100)) / (pkg.coins || 1)) * 100), 75);
+      const discountPercent =
+        audience === 'website'
+          ? 0
+          : Math.min(Math.round(((pkg.coins - (usdPrice * 100)) / (pkg.coins || 1)) * 100), 75);
 
       return {
         ...pkg.toObject(),
@@ -649,7 +652,12 @@ export class CoinService {
 
     const usdPrice = Number(pkg.price || 0);
     let discountPercent = 0;
-    if (gateway !== 'googleplay' && gateway !== 'applepay') {
+    if (
+      platform !== 'web' &&
+      audience !== 'website' &&
+      gateway !== 'googleplay' &&
+      gateway !== 'applepay'
+    ) {
       const pmDoc = await PaymentMethod.findOne({ gateway }).select('discountPercent').lean();
       if (pmDoc && typeof pmDoc.discountPercent === 'number' && pmDoc.discountPercent > 0) {
         discountPercent = Math.min(50, pmDoc.discountPercent);
@@ -862,14 +870,16 @@ export class CoinService {
     userId: string,
     packageId: string,
     audienceRaw?: string,
-    platform: 'app' | 'web' = 'app'
+    platform: 'app' | 'web' = 'app',
+    countryCodeOverride?: string
   ) {
     const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       'razorpay',
       audienceRaw,
-      platform
+      platform,
+      countryCodeOverride
     );
 
     const { keyId, keySecret, mode: razorpayMode } = await this.getRazorpayConfig();
@@ -2065,14 +2075,16 @@ export class CoinService {
     userId: string,
     packageId: string,
     audienceRaw?: string,
-    platform: 'app' | 'web' = 'app'
+    platform: 'app' | 'web' = 'app',
+    countryCodeOverride?: string
   ) {
     const { audience, pkg, discountPercent, effectiveUsdPrice } = await this.prepareRechargeContext(
       userId,
       packageId,
       'cashfree',
       audienceRaw,
-      platform
+      platform,
+      countryCodeOverride
     );
 
     const { appId, secretKey, mode, apiVersion, notifyUrl, baseUrl } =

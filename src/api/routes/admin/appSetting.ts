@@ -358,6 +358,28 @@ export default (router: Router) => {
         parseBoolSetting('payment_gateway_googleplay_enabled');
         parseBoolSetting('payment_gateway_googleplay_strict_verify');
         parseBoolSetting('payment_gateway_applepay_enabled');
+        parseBoolSetting('recharge_promo_enabled');
+
+        const promoTextKeys = [
+          'recharge_promo_title',
+          'recharge_promo_subtitle',
+          'recharge_promo_badge',
+        ];
+        for (const key of promoTextKeys) {
+          if (payload[key] !== undefined) {
+            payload[key] = String(payload[key]).trim();
+          }
+        }
+        if (payload.recharge_promo_url !== undefined) {
+          const trimmedPromoUrl = String(payload.recharge_promo_url).trim();
+          payload.recharge_promo_url = trimmedPromoUrl;
+          if (trimmedPromoUrl && !isValidHttpUrl(trimmedPromoUrl)) {
+            return ResponseWrapper.error(
+              res,
+              'recharge_promo_url must be a valid http(s) URL, or left empty'
+            );
+          }
+        }
 
         const result = await appSettingService.updateSettings(payload);
         return ResponseWrapper.success(res, result, 'Settings updated successfully');

@@ -334,7 +334,6 @@ export class LiveStreamService {
     }
 
     // Both Male and Female hosts can host livestream and party room.
-    const hostGender = (hostUser.gender || '').toLowerCase();
 
     // Fetch or create RoomSetting
     let roomSetting = await RoomSetting.findOne({ hostId });
@@ -2422,6 +2421,7 @@ export class LiveStreamService {
     let activeStream = await Room.findOne(liveQuery)
       .populate('roomPhoto')
       .populate('roomTheme')
+      .populate(this.seatPopulate())
       .populate({
         path: 'hostId',
         select: '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins',
@@ -2437,6 +2437,7 @@ export class LiveStreamService {
         .sort({ status: -1, updatedAt: -1, createdAt: -1 })
         .populate('roomPhoto')
         .populate('roomTheme')
+        .populate(this.seatPopulate())
         .populate({
           path: 'hostId',
           select: '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins',
@@ -2450,12 +2451,17 @@ export class LiveStreamService {
         activeStream = await Room.findById(activeStream._id)
           .populate('roomPhoto')
           .populate('roomTheme')
+          .populate(this.seatPopulate())
           .populate({
             path: 'hostId',
             select: '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins',
             populate: [{ path: 'profileImage' }, { path: 'countryId' }, ...ACTIVE_STORE_POPULATE]
           });
       }
+    }
+
+    if (activeStream) {
+      await this.ensureFreshRoomToken(activeStream, activeStream.status !== 'live');
     }
 
     return await this.populateRoomWithDailyRank(activeStream, hostId);

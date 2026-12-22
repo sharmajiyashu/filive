@@ -101,6 +101,7 @@ export class PaymentMethodService {
       {
         gateway: 'razorpay' as const,
         displayName: 'Razorpay (UPI, Cards, NetBanking)',
+        subtitle: 'UPI, Cards, NetBanking',
         countries: ['ALL', 'IN', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -110,6 +111,7 @@ export class PaymentMethodService {
       {
         gateway: 'cashfree' as const,
         displayName: 'Cashfree Payments (UPI, Cards, Wallets)',
+        subtitle: 'UPI, Cards, Wallets',
         countries: ['ALL', 'IN', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -119,6 +121,7 @@ export class PaymentMethodService {
       {
         gateway: 'pandapay' as const,
         displayName: 'PandaPay',
+        subtitle: 'UPI Instant Pay',
         countries: ['ALL', 'IN', '*'],
         targetAudience: 'all' as const,
         isActive: false,
@@ -128,6 +131,7 @@ export class PaymentMethodService {
       {
         gateway: 'nekpay' as const,
         displayName: 'NEKpay (UPI, NetBanking)',
+        subtitle: 'UPI, NetBanking',
         countries: ['ALL', 'IN', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -137,6 +141,7 @@ export class PaymentMethodService {
       {
         gateway: 'bladepay' as const,
         displayName: 'BladePay (Easypaisa, JazzCash, bKash, Nagad)',
+        subtitle: 'Easypaisa, JazzCash, bKash, Nagad',
         countries: ['PK', 'BD'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -146,6 +151,7 @@ export class PaymentMethodService {
       {
         gateway: 'usdt' as const,
         displayName: 'USDT Crypto (TRC20 / ERC20)',
+        subtitle: 'TRC20 / ERC20',
         countries: ['ALL', '*'],
         targetAudience: 'seller' as const,
         isActive: true,
@@ -155,6 +161,7 @@ export class PaymentMethodService {
       {
         gateway: 'sunpay' as const,
         displayName: 'SunPay (UPI, Cards, Instant Pay)',
+        subtitle: 'UPI, Cards, Instant Pay',
         countries: ['ALL', 'IN', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -164,6 +171,7 @@ export class PaymentMethodService {
       {
         gateway: 'googleplay' as const,
         displayName: 'Google Play (In-App Purchase)',
+        subtitle: 'Google Pay, UPI, Cards & Play Balance',
         countries: ['ALL', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -173,6 +181,7 @@ export class PaymentMethodService {
       {
         gateway: 'applepay' as const,
         displayName: 'Apple Pay (In-App Purchase)',
+        subtitle: 'iOS In-App Purchase',
         countries: ['ALL', '*'],
         targetAudience: 'all' as const,
         isActive: true,
@@ -184,6 +193,9 @@ export class PaymentMethodService {
       const existing = await PaymentMethod.findOne({ gateway: method.gateway });
       if (!existing) {
         await PaymentMethod.create(method);
+      } else if (existing.subtitle === undefined || existing.subtitle === null) {
+        existing.subtitle = method.subtitle;
+        await existing.save();
       }
     }
   }
@@ -272,34 +284,42 @@ export class PaymentMethodService {
         continue;
       }
 
+      const isWeb = platform === 'web';
+      const isStoreIap = gw === 'googleplay' || gw === 'applepay';
+
+      // Min/Max amount limits apply ONLY on the website
       const minAmount =
-        typeof method.minAmount === 'number' && method.minAmount > 0 ? method.minAmount : null;
+        isWeb && typeof method.minAmount === 'number' && method.minAmount > 0
+          ? method.minAmount
+          : null;
       const maxAmount =
-        typeof method.maxAmount === 'number' && method.maxAmount > 0 ? method.maxAmount : null;
+        isWeb && typeof method.maxAmount === 'number' && method.maxAmount > 0
+          ? method.maxAmount
+          : null;
+
+      // Min Rich Level and gateway discount apply ONLY on the app (not on the website)
       const minRichLevel =
-        typeof method.minRichLevel === 'number' && method.minRichLevel > 0
+        !isWeb && typeof method.minRichLevel === 'number' && method.minRichLevel > 0
           ? method.minRichLevel
           : null;
-      const isStoreIap = gw === 'googleplay' || gw === 'applepay';
       const discountPercent =
-        !isStoreIap && typeof method.discountPercent === 'number' && method.discountPercent > 0
+        !isWeb && !isStoreIap && typeof method.discountPercent === 'number' && method.discountPercent > 0
           ? Math.min(50, method.discountPercent)
           : 0;
 
-      if (minRichLevel !== null && userRichLevel !== undefined && userRichLevel < minRichLevel) {
+      if (!isWeb && minRichLevel !== null && userRichLevel !== undefined && userRichLevel < minRichLevel) {
         continue;
       }
 
-      if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
-        const discountedAmount =
-          discountPercent > 0 ? amount * (1 - discountPercent / 100) : amount;
-        if (minAmount !== null && discountedAmount < minAmount) continue;
-        if (maxAmount !== null && discountedAmount > maxAmount) continue;
+      if (isWeb && typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+        if (minAmount !== null && amount < minAmount) continue;
+        if (maxAmount !== null && amount > maxAmount) continue;
       }
 
       available.push({
         gateway: method.gateway,
         displayName: method.displayName,
+        subtitle: method.subtitle ?? '',
         targetAudience: method.targetAudience,
         countries: method.countries,
         showInApp: method.showInApp !== false,
@@ -326,6 +346,10 @@ export class PaymentMethodService {
     transactionAmount?: number
   ) {
     await this.ensureDefaults();
+
+    if (platform === 'web' && (gateway === 'googleplay' || gateway === 'applepay')) {
+      throw new Error(`${gateway} payment gateway is not supported on the website`);
+    }
 
     const settingKey = GATEWAY_SETTING_KEYS[gateway];
     const enabled = await this.appSettingService.getSettingValue(settingKey);
@@ -400,7 +424,7 @@ export class PaymentMethodService {
       throw new Error(`${method.displayName} is not enabled for country ${countryCode}`);
     }
 
-    if (typeof method.minRichLevel === 'number' && method.minRichLevel > 0) {
+    if (platform !== 'web' && typeof method.minRichLevel === 'number' && method.minRichLevel > 0) {
       const userRichLevel = await this.resolveUserRichLevel(userId);
       if (userRichLevel < method.minRichLevel) {
         throw new Error(
@@ -409,7 +433,12 @@ export class PaymentMethodService {
       }
     }
 
-    if (typeof transactionAmount === 'number' && Number.isFinite(transactionAmount) && transactionAmount > 0) {
+    if (
+      platform === 'web' &&
+      typeof transactionAmount === 'number' &&
+      Number.isFinite(transactionAmount) &&
+      transactionAmount > 0
+    ) {
       const minAmt = typeof method.minAmount === 'number' && method.minAmount > 0 ? method.minAmount : null;
       const maxAmt = typeof method.maxAmount === 'number' && method.maxAmount > 0 ? method.maxAmount : null;
       if (minAmt !== null && transactionAmount < minAmt) {

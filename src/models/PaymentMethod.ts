@@ -15,6 +15,7 @@ export type PaymentTargetAudience = 'all' | 'user' | 'seller';
 export interface IPaymentMethod extends Document {
   gateway: PaymentGatewayKey;
   displayName: string;
+  subtitle?: string;
   countries: string[];
   targetAudience: PaymentTargetAudience;
   isActive: boolean;
@@ -37,6 +38,7 @@ const PaymentMethodSchema: Schema = new Schema(
       unique: true,
     },
     displayName: { type: String, required: true },
+    subtitle: { type: String, default: '' },
     countries: [{ type: String, required: true }],
     targetAudience: {
       type: String,

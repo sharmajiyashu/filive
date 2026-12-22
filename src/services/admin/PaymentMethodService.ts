@@ -9,6 +9,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'razorpay' as const,
     displayName: 'Razorpay',
+    subtitle: 'UPI, Cards, NetBanking',
     countries: ['IN'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -18,6 +19,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'cashfree' as const,
     displayName: 'Cashfree Payments',
+    subtitle: 'UPI, Cards, Wallets',
     countries: ['IN'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -27,6 +29,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'pandapay' as const,
     displayName: 'PandaPay',
+    subtitle: 'UPI Instant Pay',
     countries: ['IN'],
     targetAudience: 'all' as const,
     isActive: false,
@@ -36,6 +39,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'nekpay' as const,
     displayName: 'NEKpay',
+    subtitle: 'UPI, NetBanking',
     countries: ['ALL', '*'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -45,6 +49,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'bladepay' as const,
     displayName: 'BladePay (Easypaisa, JazzCash, bKash, Nagad)',
+    subtitle: 'Easypaisa, JazzCash, bKash, Nagad',
     countries: ['PK', 'BD'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -54,6 +59,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'usdt' as const,
     displayName: 'USDT Crypto (TRC20 / ERC20)',
+    subtitle: 'TRC20 / ERC20',
     countries: ['ALL', '*'],
     targetAudience: 'seller' as const,
     isActive: true,
@@ -63,6 +69,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'sunpay' as const,
     displayName: 'SunPay (UPI, Cards, Instant Pay)',
+    subtitle: 'UPI, Cards, Instant Pay',
     countries: ['ALL', 'IN', '*'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -72,6 +79,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'googleplay' as const,
     displayName: 'Google Play (Android In-App)',
+    subtitle: 'Google Pay, UPI, Cards & Play Balance',
     countries: ['ALL', '*'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -81,6 +89,7 @@ const DEFAULT_METHODS = [
   {
     gateway: 'applepay' as const,
     displayName: 'Apple Pay (iOS In-App)',
+    subtitle: 'iOS In-App Purchase',
     countries: ['ALL', '*'],
     targetAudience: 'all' as const,
     isActive: true,
@@ -93,11 +102,15 @@ const DEFAULT_METHODS = [
 export class PaymentMethodService {
   private async ensureDefaults() {
     for (const method of DEFAULT_METHODS) {
-      await PaymentMethod.findOneAndUpdate(
+      const existing = await PaymentMethod.findOneAndUpdate(
         { gateway: method.gateway },
         { $setOnInsert: method },
-        { upsert: true }
+        { upsert: true, new: true }
       );
+      if (existing && (existing.subtitle === undefined || existing.subtitle === null)) {
+        existing.subtitle = method.subtitle;
+        await existing.save();
+      }
     }
   }
 
@@ -119,6 +132,8 @@ export class PaymentMethodService {
       targetAudience?: PaymentTargetAudience;
       isActive?: boolean | string;
       displayName?: string;
+      subtitle?: string | null;
+      description?: string | null;
       showInApp?: boolean | string;
       showInWeb?: boolean | string;
       minAmount?: number | string | null;
@@ -152,6 +167,11 @@ export class PaymentMethodService {
       update.displayName = String(data.displayName).trim();
     }
 
+    const rawSubtitle = data.subtitle !== undefined ? data.subtitle : data.description;
+    if (rawSubtitle !== undefined) {
+      update.subtitle = rawSubtitle === null ? '' : String(rawSubtitle).trim();
+    }
+
     if (data.targetAudience !== undefined) {
       const audience = String(data.targetAudience).toLowerCase();
       if (!['all', 'user', 'seller'].includes(audience)) {
@@ -179,6 +199,11 @@ export class PaymentMethodService {
         typeof data.showInWeb === 'string'
           ? data.showInWeb === 'true' || data.showInWeb === '1'
           : Boolean(data.showInWeb);
+    }
+
+    // Native store IAP gateways (Play Store / Apple Pay) must never be enabled on the website
+    if (gateway === 'googleplay' || gateway === 'applepay') {
+      update.showInWeb = false;
     }
 
     const parseAmountLimit = (val: unknown, label: string): number | null | undefined => {

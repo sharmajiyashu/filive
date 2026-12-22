@@ -244,7 +244,6 @@ export default (router: Router) => {
     try {
       const lookupUserIdRaw = req.query.userId?.toString().trim();
       let countryCode = req.query.countryCode?.toString() || 'IN';
-      let userRichLevel: number | undefined;
       if (lookupUserIdRaw) {
         const lookedUp = await findUserByFlexibleInput(lookupUserIdRaw);
         if (lookedUp) {
@@ -253,7 +252,6 @@ export default (router: Router) => {
               lookedUp._id.toString(),
               req.query.countryCode?.toString()
             )) || countryCode;
-          userRichLevel = await paymentMethodService.resolveUserRichLevel(lookedUp._id.toString());
         }
       }
       const audienceRaw = (req.query.audience || 'website').toString().toLowerCase();
@@ -267,8 +265,7 @@ export default (router: Router) => {
         audience,
         'web',
         undefined,
-        amount,
-        userRichLevel
+        amount
       );
       return ResponseWrapper.success(res, result, 'Payment methods fetched successfully');
     } catch (error: any) {
@@ -284,6 +281,9 @@ export default (router: Router) => {
     try {
       const userId = req.body.userId || req.body.user_id;
       const packageId = req.body.packageId || req.body.package_id || req.body.id;
+      const countryCode = (req.body.countryCode || req.body.country_code || req.headers['x-country-code']) as
+        | string
+        | undefined;
       if (!userId) return ResponseWrapper.error(res, new Error('userId is required'), 400);
       if (!packageId) return ResponseWrapper.error(res, new Error('packageId is required'), 400);
 
@@ -291,7 +291,13 @@ export default (router: Router) => {
       if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
 
       const resolvedUserId = user._id.toString();
-      const result = await coinService.createRazorpayOrder(resolvedUserId, packageId, 'website', 'web');
+      const result = await coinService.createRazorpayOrder(
+        resolvedUserId,
+        packageId,
+        'website',
+        'web',
+        countryCode
+      );
       return ResponseWrapper.success(res, result, 'Razorpay order created successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -342,6 +348,9 @@ export default (router: Router) => {
   router.post('/cashfree/create-order', async (req: Request, res: Response) => {
     try {
       const { userId, packageId } = req.body;
+      const countryCode = (req.body.countryCode || req.body.country_code || req.headers['x-country-code']) as
+        | string
+        | undefined;
       if (!userId || !packageId) {
         return ResponseWrapper.error(res, new Error('userId and packageId are required'), 400);
       }
@@ -350,7 +359,13 @@ export default (router: Router) => {
       if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
 
       const resolvedUserId = user._id.toString();
-      const result = await coinService.createCashfreeOrder(resolvedUserId, packageId, 'user', 'web');
+      const result = await coinService.createCashfreeOrder(
+        resolvedUserId,
+        packageId,
+        'website',
+        'web',
+        countryCode
+      );
       return ResponseWrapper.success(res, result, 'Cashfree order created successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -371,7 +386,7 @@ export default (router: Router) => {
       if (!user) return ResponseWrapper.error(res, new Error('User not found with this ID'), 404);
 
       const resolvedUserId = user._id.toString();
-      const result = await coinService.verifyCashfreePayment(resolvedUserId, orderId, packageId, 'user');
+      const result = await coinService.verifyCashfreePayment(resolvedUserId, orderId, packageId, 'website');
       return ResponseWrapper.success(res, result, result.message || 'Payment verified successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
