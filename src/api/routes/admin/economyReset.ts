@@ -46,7 +46,7 @@ export default (router: Router) => {
 
   /**
    * POST /v1/api/admin/economy-reset/request-otp
-   * Dispatches verification codes to Super Admin email and hidden security mobile
+   * Dispatches verification code to Super Admin email
    */
   resetRouter.post('/request-otp', async (req: Request, res: Response) => {
     try {
@@ -56,10 +56,11 @@ export default (router: Router) => {
       }
       const service = getEconomyResetServiceInstance();
       const result = await service.requestDualOtp(userId, getReqMeta(req));
-      const msg = result.mobileOtpSent
-        ? 'Verification codes sent to Super Admin email and authorized security mobile.'
-        : 'Verification code sent to Super Admin email.';
-      return ResponseWrapper.success(res, result, msg);
+      return ResponseWrapper.success(
+        res,
+        result,
+        'Verification code sent to Super Admin email.'
+      );
     } catch (error: any) {
       const msg = String(error?.message || 'Failed to dispatch verification codes');
       return ResponseWrapper.error(res, msg, resolveStatusCode(msg));
@@ -68,7 +69,7 @@ export default (router: Router) => {
 
   /**
    * POST /v1/api/admin/economy-reset/verify-and-execute
-   * Verifies Gmail code + hidden mobile OTP (+ 2FA if enabled) and executes reset
+   * Verifies Gmail code (+ 2FA if enabled) and executes reset
    */
   resetRouter.post(
     '/verify-and-execute',

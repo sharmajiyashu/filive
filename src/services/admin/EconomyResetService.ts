@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import axios from 'axios';
 import { Container, Inject, Service } from 'typedi';
 import config from '../../config';
 import User from '../../models/User';
@@ -8,15 +7,9 @@ import GatewayOrder from '../../models/GatewayOrder';
 import PayoutRequest from '../../models/PayoutRequest';
 import AdminAuditLog from '../../models/AdminAuditLog';
 import SecurityApprovalChallenge from '../../models/SecurityApprovalChallenge';
-import AppLogger from '../../api/loaders/logger';
-import { AppSettingService } from '../common/AppSettingService';
 import { EmailService } from '../common/emailService';
-import OtpDeliveryService from '../common/OtpDeliveryService';
 import { decryptTotpSecret, verifyTotpCode } from '../../utils/totp';
-import {
-  PRIMARY_SUPER_ADMIN_EMAIL,
-  getEconomyResetSecurityMobile,
-} from '../../constants/adminAccounts';
+import { PRIMARY_SUPER_ADMIN_EMAIL } from '../../constants/adminAccounts';
 
 export interface EconomyResetPreview {
   usersMatched: number;
@@ -116,125 +109,6 @@ export async function executeUserEconomyReset(): Promise<EconomyResetResult> {
 export class EconomyResetService {
   constructor(@Inject() private emailService: EmailService) {}
 
-  private async getMsg91Config(): Promise<{
-    widgetId: string;
-    tokenAuth: string;
-    authKey: string;
-  }> {
-    const settings = await Container.get(AppSettingService).getSettings();
-    const widgetId = String(
-      process.env.ADMIN_MSG91_WIDGET_ID ||
-        settings.msg91_widget_id ||
-        process.env.MSG91_WIDGET_ID ||
-        ''
-    ).trim();
-    const tokenAuth = String(
-      process.env.ADMIN_MSG91_AUTH_TOKEN ||
-        settings.msg91_auth_token ||
-        process.env.MSG91_AUTH_TOKEN ||
-        ''
-    ).trim();
-    const authKey = String(settings.msg91_auth_key || process.env.MSG91_AUTH_KEY || '').trim();
-
-    if (!widgetId || !tokenAuth) {
-      throw new Error(
-        'MSG91 Widget credentials (ADMIN_MSG91_WIDGET_ID / MSG91_WIDGET_ID and token) are not configured on the server.'
-      );
-    }
-
-    return { widgetId, tokenAuth, authKey };
-  }
-
-  private hasServerSmsProvider(): boolean {
-    return Boolean(
-      (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) ||
-        process.env.FAST2SMS_API_KEY ||
-        process.env.TWOFACTOR_API_KEY ||
-        (process.env.TWILIO_ACCOUNT_SID &&
-          process.env.TWILIO_AUTH_TOKEN &&
-          process.env.TWILIO_SMS_FROM) ||
-        process.env.SMS_GATEWAY_URL ||
-        (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) ||
-        process.env.WHATSAPP_GATEWAY_URL
-    );
-  }
-
-  private extractMsg91ReqId(resData: any): string {
-    const direct = resData?.reqId || resData?.data?.reqId;
-    if (typeof direct === 'string' && direct.trim()) {
-      return direct.trim();
-    }
-    if (resData?.message && typeof resData.message === 'object') {
-      const nested = resData.message.reqId || resData.message.requestId;
-      if (typeof nested === 'string' && nested.trim()) {
-        return nested.trim();
-      }
-    }
-    if (typeof resData?.message === 'string' && resData.message.trim() && !resData.message.includes(' ')) {
-      return resData.message.trim();
-    }
-    return '';
-  }
-
-  private async sendMsg91WidgetOtp(identifier: string): Promise<string> {
-    const { widgetId, tokenAuth, authKey } = await this.getMsg91Config();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authKey) {
-      headers.authkey = authKey;
-    }
-
-    const response = await axios.post(
-      'https://api.msg91.com/api/v5/widget/sendOtp',
-      {
-        widgetId,
-        tokenAuth,
-        identifier,
-      },
-      { headers, timeout: 10000 }
-    );
-
-    const resData = response.data || {};
-    if (resData.type !== 'success' && resData.status !== 'success') {
-      throw new Error(
-        typeof resData.message === 'string' ? resData.message : 'MSG91 failed to send OTP'
-      );
-    }
-
-    const reqId = this.extractMsg91ReqId(resData);
-    if (!reqId) {
-      throw new Error('MSG91 did not return a valid reqId');
-    }
-    return reqId;
-  }
-
-  private async verifyMsg91WidgetOtp(reqId: string, otp: string): Promise<boolean> {
-    const { widgetId, tokenAuth, authKey } = await this.getMsg91Config();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authKey) {
-      headers.authkey = authKey;
-    }
-
-    try {
-      const response = await axios.post(
-        'https://api.msg91.com/api/v5/widget/verifyOtp',
-        {
-          widgetId,
-          tokenAuth,
-          reqId,
-          otp,
-        },
-        { headers, timeout: 10000 }
-      );
-      const resData = response.data || {};
-      return resData.type === 'success' || resData.status === 'success';
-    } catch (err: any) {
-      AppLogger.warn(
-        `[EconomyResetService] MSG91 verifyOtp failed: ${err?.response?.data?.message || err?.message}`
-      );
-      return false;
-    }
-  }
-
   private async assertPrimarySuperAdmin(userId: string) {
     const caller = await User.findById(userId).select('+twoFactorSecretEncrypted');
     if (!caller || caller.userRole !== 'admin') {
@@ -260,7 +134,7 @@ export class EconomyResetService {
     expiresInMinutes: number;
     emailOtpSent: boolean;
     mobileOtpSent: boolean;
-    otpMode: 'dual' | 'email_only';
+    otpMode: 'email_only';
     preview: EconomyResetPreview;
   }> {
     const caller = await this.assertPrimarySuperAdmin(userId);
@@ -276,14 +150,6 @@ export class EconomyResetService {
       { $set: { consumedAt: new Date() } }
     );
 
-    const { mobile, extension } = getEconomyResetSecurityMobile();
-    const mobileIdentifier = `${extension}${mobile}`.replace(/\D/g, '');
-
-    let mobileReqId: string | null = null;
-    let localMobileOtpHash: string | undefined;
-    let mobileOtpSent = false;
-    let provider: 'msg91_widget' | 'local' = 'local';
-
     try {
       await this.emailService.sendStrictSecurityCodeEmail({
         to: caller.email,
@@ -291,32 +157,11 @@ export class EconomyResetService {
         actionTitle: 'User Economy Reset (Coins, Beans, Wealth & Charm)',
         expiresMinutes: CHALLENGE_TTL_MINUTES,
       });
-
-      if (this.hasServerSmsProvider()) {
-        const mobileOtp = crypto.randomInt(100000, 1000000).toString();
-        localMobileOtpHash = hashSecurityOtp(challengeId, 'mobile', mobileOtp);
-        const smsRes = await OtpDeliveryService.deliverOtp({
-          mobile,
-          extension,
-          otp: mobileOtp,
-          preferredChannel: 'sms',
-          strictDelivery: true,
-          maskInLogs: true,
-        });
-        if (!smsRes.success) {
-          throw new Error('Security mobile OTP could not be delivered via SMS/WhatsApp provider.');
-        }
-        mobileOtpSent = true;
-      } else if (process.env.ADMIN_MSG91_WIDGET_ID && process.env.ADMIN_MSG91_AUTH_TOKEN) {
-        provider = 'msg91_widget';
-        mobileReqId = await this.sendMsg91WidgetOtp(mobileIdentifier);
-        mobileOtpSent = true;
-      }
     } catch (deliveryErr: any) {
       const errMsg =
         deliveryErr?.response?.data?.message ||
         deliveryErr?.message ||
-        'Verification code delivery failed';
+        'Email verification code delivery failed';
       await AdminAuditLog.create({
         action: 'economy_reset_otp_request',
         actorId: caller._id,
@@ -333,12 +178,10 @@ export class EconomyResetService {
       challengeId,
       actorId: caller._id,
       action: 'USER_ECONOMY_RESET',
-      provider,
+      provider: 'local',
       emailOtpRequired: true,
-      mobileOtpRequired: mobileOtpSent,
+      mobileOtpRequired: false,
       emailOtpHash,
-      mobileReqId,
-      mobileOtpHash: localMobileOtpHash,
       expiresAt,
     });
 
@@ -349,7 +192,7 @@ export class EconomyResetService {
       status: 'success',
       ip: meta?.ip,
       userAgent: meta?.userAgent,
-      details: { challengeId, emailOtpSent: true, mobileOtpSent },
+      details: { challengeId, emailOtpSent: true, mobileOtpSent: false },
     }).catch(() => {});
 
     const preview = await getEconomyResetPreview();
@@ -357,8 +200,8 @@ export class EconomyResetService {
       challengeId,
       expiresInMinutes: CHALLENGE_TTL_MINUTES,
       emailOtpSent: true,
-      mobileOtpSent,
-      otpMode: mobileOtpSent ? 'dual' : 'email_only',
+      mobileOtpSent: false,
+      otpMode: 'email_only',
       preview,
     };
   }
@@ -377,10 +220,9 @@ export class EconomyResetService {
 
     const challengeId = String(payload.challengeId || '').trim();
     const emailCode = String(payload.emailCode || '').replace(/\s+/g, '').trim();
-    const mobileOtp = String(payload.mobileOtp || '').replace(/\s+/g, '').trim();
 
-    if (!challengeId) {
-      throw new Error('challengeId is required');
+    if (!challengeId || !/^\d{6}$/.test(emailCode)) {
+      throw new Error('challengeId and 6-digit emailCode are required');
     }
 
     if (caller.twoFactorEnabled) {
@@ -407,55 +249,23 @@ export class EconomyResetService {
     }
 
     if (challenge.expiresAt.getTime() <= Date.now()) {
-      throw new Error('Verification codes have expired. Please request new codes.');
+      throw new Error('Verification code has expired. Please request a new code.');
     }
 
     if (challenge.attempts >= MAX_VERIFY_ATTEMPTS) {
       challenge.consumedAt = new Date();
       await challenge.save();
-      throw new Error('Maximum verification attempts exceeded. Request new codes.');
+      throw new Error('Maximum verification attempts exceeded. Request a new code.');
     }
 
-    const requiresEmailOtp = challenge.emailOtpRequired !== false;
-    const requiresMobileOtp = challenge.mobileOtpRequired !== false;
-
-    if (requiresEmailOtp && !/^\d{4,8}$/.test(emailCode)) {
-      throw new Error('6-digit emailCode is required');
-    }
-    if (requiresMobileOtp && !/^\d{4,8}$/.test(mobileOtp)) {
-      throw new Error('mobileOtp is required');
-    }
-
-    let emailMatch = !requiresEmailOtp;
-    let mobileMatch = !requiresMobileOtp;
-
-    if (requiresEmailOtp) {
-      if (challenge.emailOtpHash) {
-        emailMatch = constantTimeHexEqual(
+    const emailMatch = challenge.emailOtpHash
+      ? constantTimeHexEqual(
           challenge.emailOtpHash,
           hashSecurityOtp(challengeId, 'email', emailCode)
-        );
-      } else if (challenge.emailReqId) {
-        emailMatch = await this.verifyMsg91WidgetOtp(challenge.emailReqId, emailCode);
-      } else {
-        emailMatch = false;
-      }
-    }
+        )
+      : false;
 
-    if (requiresMobileOtp) {
-      if (challenge.mobileReqId) {
-        mobileMatch = await this.verifyMsg91WidgetOtp(challenge.mobileReqId, mobileOtp);
-      } else if (challenge.mobileOtpHash) {
-        mobileMatch = constantTimeHexEqual(
-          challenge.mobileOtpHash,
-          hashSecurityOtp(challengeId, 'mobile', mobileOtp)
-        );
-      } else {
-        mobileMatch = false;
-      }
-    }
-
-    if (!emailMatch || !mobileMatch) {
+    if (!emailMatch) {
       challenge.attempts += 1;
       if (challenge.attempts >= MAX_VERIFY_ATTEMPTS) {
         challenge.consumedAt = new Date();
@@ -472,14 +282,11 @@ export class EconomyResetService {
         details: {
           challengeId,
           attempts: challenge.attempts,
-          emailMatched: emailMatch,
-          mobileMatched: mobileMatch,
+          emailMatched: false,
         },
       }).catch(() => {});
 
-      throw new Error(
-        requiresMobileOtp ? 'Invalid email code or mobile OTP' : 'Invalid email verification code'
-      );
+      throw new Error('Invalid email verification code');
     }
 
     const claimed = await SecurityApprovalChallenge.findOneAndUpdate(
