@@ -8,7 +8,8 @@ import firebaseLoader from './firebase';
 import { startAgencySettlementJob } from '../../jobs/agencySettlementJob';
 import { startStoreExpiryJob } from '../../jobs/storeExpiryJob';
 import { startExchangeRateJob } from '../../jobs/exchangeRateJob';
-// import smtpLoader from './smtp';
+import smtpLoader from './smtp';
+import config from '../../config';
 
 export default async (expressApp: Express): Promise<void> => {
     const mongoConnection = await dbLoader();
@@ -85,13 +86,18 @@ export default async (expressApp: Express): Promise<void> => {
 
     const cloudinaryClient = await cloudinaryLoader();
     const firebaseApp = firebaseLoader();
-    // const emailClient = await smtpLoader();
+    const hasSmtpConfig = Boolean(
+        config.email.smtp.host &&
+        config.email.smtp.auth.user &&
+        config.email.smtp.auth.pass
+    );
+    const emailClient = hasSmtpConfig ? await smtpLoader() : null;
 
     await dependencyInjector({
         mongoConnection,
         cloudinaryClient,
         firebaseApp,
-        emailClient: null,
+        emailClient,
     });
 
     try {

@@ -49,7 +49,9 @@ export default {
         smtp: {
             host: process.env.SMTP_HOST || '',
             port: parseInt(process.env.SMTP_PORT || '465', 10),
-            secure: true, // true for 465, false for other ports
+            secure: process.env.SMTP_SECURE
+                ? process.env.SMTP_SECURE === 'true'
+                : parseInt(process.env.SMTP_PORT || '465', 10) === 465, // true for 465, false for other ports
             auth: {
                 user: process.env.SMTP_USER || '',
                 pass: process.env.SMTP_PASS || ''

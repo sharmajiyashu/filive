@@ -19,6 +19,6 @@ export default async ({
     Container.set('mongoConnection', mongoConnection);
     Container.set('cloudinaryClient', cloudinaryClient);
     Container.set('firebaseApp', firebaseApp);
-    Container.set('emailClient', emailClient || { sendMail: () => Promise.resolve() });
+    Container.set('emailClient', emailClient || { sendMail: () => Promise.resolve({ messageId: `mock-${Date.now()}` }) });
     AppLogger.info('✌️ Dependency Injector Loaded');
 };

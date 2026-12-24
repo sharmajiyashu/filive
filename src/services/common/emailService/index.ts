@@ -17,7 +17,7 @@ export class EmailService {
         subject: options.subject,
         html: options.htmlBody
       });
-      console.log('📧 Email sent: %s', info.messageId);
+      console.log('📧 Email sent: %s', info?.messageId || 'sent');
       return info;
     } catch (error) {
       console.error('❌ Error sending email:', error);
@@ -50,6 +50,11 @@ export class EmailService {
     actionTitle: string;
     expiresMinutes: number;
   }) {
+    if (!config.email.smtp.host || !config.email.smtp.auth.user || !config.email.smtp.auth.pass) {
+      throw new Error(
+        'SMTP email is not configured on the server. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and EMAIL_AUTH in .env.'
+      );
+    }
     const appName = process.env.APP_NAME || 'FiLive';
     const subject = `🔐 ${appName} Security Verification Code (${options.actionTitle})`;
     const htmlBody = `
