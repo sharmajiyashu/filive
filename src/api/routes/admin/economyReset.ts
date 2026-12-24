@@ -56,9 +56,9 @@ export default (router: Router) => {
       }
       const service = getEconomyResetServiceInstance();
       const result = await service.requestDualOtp(userId, getReqMeta(req));
-      const msg = result.emailOtpSent
-        ? 'Verification OTPs sent via MSG91 to Super Admin email and authorized security mobile.'
-        : 'Verification OTP sent via MSG91 to authorized security mobile.';
+      const msg = result.mobileOtpSent
+        ? 'Verification codes sent to Super Admin email and authorized security mobile.'
+        : 'Verification code sent to Super Admin email.';
       return ResponseWrapper.success(res, result, msg);
     } catch (error: any) {
       const msg = String(error?.message || 'Failed to dispatch verification codes');

@@ -45,7 +45,7 @@ export default {
         clientSecretValue: process.env.MICROSOFT_CLIENT_SECRET_VALUE || 'undefined'
     },
     email: {
-        authFrom: process.env.EMAIL_AUTH || '',
+        authFrom: process.env.EMAIL_AUTH || process.env.EMAIL_FROM || process.env.SMTP_USER || '',
         smtp: {
             host: process.env.SMTP_HOST || '',
             port: parseInt(process.env.SMTP_PORT || '465', 10),

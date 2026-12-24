@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import axios from 'axios';
-import { Container, Service } from 'typedi';
+import { Container, Inject, Service } from 'typedi';
 import config from '../../config';
 import User from '../../models/User';
 import CoinHistory from '../../models/CoinHistory';
@@ -10,6 +10,7 @@ import AdminAuditLog from '../../models/AdminAuditLog';
 import SecurityApprovalChallenge from '../../models/SecurityApprovalChallenge';
 import AppLogger from '../../api/loaders/logger';
 import { AppSettingService } from '../common/AppSettingService';
+import { EmailService } from '../common/emailService';
 import OtpDeliveryService from '../common/OtpDeliveryService';
 import { decryptTotpSecret, verifyTotpCode } from '../../utils/totp';
 import {
@@ -113,6 +114,8 @@ export async function executeUserEconomyReset(): Promise<EconomyResetResult> {
 
 @Service()
 export class EconomyResetService {
+  constructor(@Inject() private emailService: EmailService) {}
+
   private async getMsg91Config(): Promise<{
     widgetId: string;
     tokenAuth: string;
@@ -257,12 +260,14 @@ export class EconomyResetService {
     expiresInMinutes: number;
     emailOtpSent: boolean;
     mobileOtpSent: boolean;
-    otpMode: 'dual_msg91' | 'mobile_msg91';
+    otpMode: 'dual' | 'email_only';
     preview: EconomyResetPreview;
   }> {
     const caller = await this.assertPrimarySuperAdmin(userId);
 
     const challengeId = crypto.randomUUID();
+    const emailOtp = crypto.randomInt(100000, 1000000).toString();
+    const emailOtpHash = hashSecurityOtp(challengeId, 'email', emailOtp);
     const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MINUTES * 60 * 1000);
 
     // Invalidate any prior unconsumed challenges for this actor
@@ -275,13 +280,19 @@ export class EconomyResetService {
     const mobileIdentifier = `${extension}${mobile}`.replace(/\D/g, '');
 
     let mobileReqId: string | null = null;
-    let emailReqId: string | null = null;
     let localMobileOtpHash: string | undefined;
-    let provider: 'msg91_widget' | 'local' = 'msg91_widget';
+    let mobileOtpSent = false;
+    let provider: 'msg91_widget' | 'local' = 'local';
 
     try {
+      await this.emailService.sendStrictSecurityCodeEmail({
+        to: caller.email,
+        code: emailOtp,
+        actionTitle: 'User Economy Reset (Coins, Beans, Wealth & Charm)',
+        expiresMinutes: CHALLENGE_TTL_MINUTES,
+      });
+
       if (this.hasServerSmsProvider()) {
-        provider = 'local';
         const mobileOtp = crypto.randomInt(100000, 1000000).toString();
         localMobileOtpHash = hashSecurityOtp(challengeId, 'mobile', mobileOtp);
         const smsRes = await OtpDeliveryService.deliverOtp({
@@ -295,29 +306,17 @@ export class EconomyResetService {
         if (!smsRes.success) {
           throw new Error('Security mobile OTP could not be delivered via SMS/WhatsApp provider.');
         }
-      } else {
+        mobileOtpSent = true;
+      } else if (process.env.ADMIN_MSG91_WIDGET_ID && process.env.ADMIN_MSG91_AUTH_TOKEN) {
+        provider = 'msg91_widget';
         mobileReqId = await this.sendMsg91WidgetOtp(mobileIdentifier);
-
-        if (caller.email) {
-          try {
-            emailReqId = await this.sendMsg91WidgetOtp(caller.email.trim());
-          } catch (emailOtpErr: any) {
-            AppLogger.warn(
-              `[EconomyResetService] MSG91 email OTP skipped (widget may be SMS-only): ${emailOtpErr?.response?.data?.message || emailOtpErr?.message}`
-            );
-            emailReqId = null;
-          }
-        }
+        mobileOtpSent = true;
       }
     } catch (deliveryErr: any) {
-      let errMsg =
+      const errMsg =
         deliveryErr?.response?.data?.message ||
         deliveryErr?.message ||
-        'MSG91 OTP delivery failed';
-      if (String(errMsg).toLowerCase().includes('web requests are not allowed for this widget')) {
-        errMsg =
-          'MSG91 blocked this request because "Mobile Integration" is enabled on this Widget ID. Either create a separate Web OTP Widget in MSG91 Dashboard and set ADMIN_MSG91_WIDGET_ID + ADMIN_MSG91_AUTH_TOKEN in .env, OR add MSG91_TEMPLATE_ID in .env for server-side SMS OTP.';
-      }
+        'Verification code delivery failed';
       await AdminAuditLog.create({
         action: 'economy_reset_otp_request',
         actorId: caller._id,
@@ -335,8 +334,9 @@ export class EconomyResetService {
       actorId: caller._id,
       action: 'USER_ECONOMY_RESET',
       provider,
-      emailOtpRequired: Boolean(emailReqId),
-      emailReqId,
+      emailOtpRequired: true,
+      mobileOtpRequired: mobileOtpSent,
+      emailOtpHash,
       mobileReqId,
       mobileOtpHash: localMobileOtpHash,
       expiresAt,
@@ -349,16 +349,16 @@ export class EconomyResetService {
       status: 'success',
       ip: meta?.ip,
       userAgent: meta?.userAgent,
-      details: { challengeId, emailOtpSent: Boolean(emailReqId), mobileOtpSent: true },
+      details: { challengeId, emailOtpSent: true, mobileOtpSent },
     }).catch(() => {});
 
     const preview = await getEconomyResetPreview();
     return {
       challengeId,
       expiresInMinutes: CHALLENGE_TTL_MINUTES,
-      emailOtpSent: Boolean(emailReqId),
-      mobileOtpSent: true,
-      otpMode: emailReqId ? 'dual_msg91' : 'mobile_msg91',
+      emailOtpSent: true,
+      mobileOtpSent,
+      otpMode: mobileOtpSent ? 'dual' : 'email_only',
       preview,
     };
   }
@@ -367,8 +367,8 @@ export class EconomyResetService {
     userId: string,
     payload: {
       challengeId: string;
-      emailCode?: string;
-      mobileOtp: string;
+      emailCode: string;
+      mobileOtp?: string;
       totpCode?: string;
     },
     meta?: { ip?: string; userAgent?: string }
@@ -379,8 +379,8 @@ export class EconomyResetService {
     const emailCode = String(payload.emailCode || '').replace(/\s+/g, '').trim();
     const mobileOtp = String(payload.mobileOtp || '').replace(/\s+/g, '').trim();
 
-    if (!challengeId || !/^\d{4,8}$/.test(mobileOtp)) {
-      throw new Error('challengeId and valid mobileOtp are required');
+    if (!challengeId) {
+      throw new Error('challengeId is required');
     }
 
     if (caller.twoFactorEnabled) {
@@ -417,36 +417,41 @@ export class EconomyResetService {
     }
 
     const requiresEmailOtp = challenge.emailOtpRequired !== false;
+    const requiresMobileOtp = challenge.mobileOtpRequired !== false;
+
     if (requiresEmailOtp && !/^\d{4,8}$/.test(emailCode)) {
-      throw new Error('emailCode is required');
+      throw new Error('6-digit emailCode is required');
+    }
+    if (requiresMobileOtp && !/^\d{4,8}$/.test(mobileOtp)) {
+      throw new Error('mobileOtp is required');
     }
 
     let emailMatch = !requiresEmailOtp;
-    let mobileMatch = false;
+    let mobileMatch = !requiresMobileOtp;
 
-    if (challenge.provider === 'msg91_widget' || challenge.mobileReqId) {
-      mobileMatch = challenge.mobileReqId
-        ? await this.verifyMsg91WidgetOtp(challenge.mobileReqId, mobileOtp)
-        : false;
-      if (requiresEmailOtp) {
-        emailMatch = challenge.emailReqId
-          ? await this.verifyMsg91WidgetOtp(challenge.emailReqId, emailCode)
-          : false;
+    if (requiresEmailOtp) {
+      if (challenge.emailOtpHash) {
+        emailMatch = constantTimeHexEqual(
+          challenge.emailOtpHash,
+          hashSecurityOtp(challengeId, 'email', emailCode)
+        );
+      } else if (challenge.emailReqId) {
+        emailMatch = await this.verifyMsg91WidgetOtp(challenge.emailReqId, emailCode);
+      } else {
+        emailMatch = false;
       }
-    } else {
-      mobileMatch = challenge.mobileOtpHash
-        ? constantTimeHexEqual(
-            challenge.mobileOtpHash,
-            hashSecurityOtp(challengeId, 'mobile', mobileOtp)
-          )
-        : false;
-      if (requiresEmailOtp) {
-        emailMatch = challenge.emailOtpHash
-          ? constantTimeHexEqual(
-              challenge.emailOtpHash,
-              hashSecurityOtp(challengeId, 'email', emailCode)
-            )
-          : false;
+    }
+
+    if (requiresMobileOtp) {
+      if (challenge.mobileReqId) {
+        mobileMatch = await this.verifyMsg91WidgetOtp(challenge.mobileReqId, mobileOtp);
+      } else if (challenge.mobileOtpHash) {
+        mobileMatch = constantTimeHexEqual(
+          challenge.mobileOtpHash,
+          hashSecurityOtp(challengeId, 'mobile', mobileOtp)
+        );
+      } else {
+        mobileMatch = false;
       }
     }
 
@@ -472,7 +477,9 @@ export class EconomyResetService {
         },
       }).catch(() => {});
 
-      throw new Error(requiresEmailOtp ? 'Invalid email code or mobile OTP' : 'Invalid mobile OTP');
+      throw new Error(
+        requiresMobileOtp ? 'Invalid email code or mobile OTP' : 'Invalid email verification code'
+      );
     }
 
     const claimed = await SecurityApprovalChallenge.findOneAndUpdate(
