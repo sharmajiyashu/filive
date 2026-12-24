@@ -60,6 +60,14 @@ export const adminAuthMiddleware = async (req: Request, res: Response, next: Nex
         };
         next();
     } catch (error) {
-        next(new UnauthorizedError(error));
+        const msg = error instanceof Error ? error.message : String(error || '');
+        if (msg.startsWith('SESSION_TERMINATED:')) {
+            return res.status(401).json({
+                success: false,
+                message: 'You have been logged out because your account was logged in on another device.',
+                code: 'SESSION_TERMINATED',
+            });
+        }
+        next(new UnauthorizedError(error instanceof Error ? error : new Error(msg)));
     }
 };

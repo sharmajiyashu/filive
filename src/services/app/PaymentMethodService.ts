@@ -287,13 +287,13 @@ export class PaymentMethodService {
       const isWeb = platform === 'web';
       const isStoreIap = gw === 'googleplay' || gw === 'applepay';
 
-      // Min/Max amount limits apply ONLY on the website
+      // Min/Max amount limits apply on both app and website
       const minAmount =
-        isWeb && typeof method.minAmount === 'number' && method.minAmount > 0
+        typeof method.minAmount === 'number' && method.minAmount > 0
           ? method.minAmount
           : null;
       const maxAmount =
-        isWeb && typeof method.maxAmount === 'number' && method.maxAmount > 0
+        typeof method.maxAmount === 'number' && method.maxAmount > 0
           ? method.maxAmount
           : null;
 
@@ -311,7 +311,7 @@ export class PaymentMethodService {
         continue;
       }
 
-      if (isWeb && typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+      if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
         if (minAmount !== null && amount < minAmount) continue;
         if (maxAmount !== null && amount > maxAmount) continue;
       }
@@ -434,7 +434,6 @@ export class PaymentMethodService {
     }
 
     if (
-      platform === 'web' &&
       typeof transactionAmount === 'number' &&
       Number.isFinite(transactionAmount) &&
       transactionAmount > 0

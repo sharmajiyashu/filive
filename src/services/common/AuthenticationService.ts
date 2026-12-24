@@ -51,11 +51,9 @@ export class AuthenticationService {
     private generateToken(userId: string, role: string): string {
         const payload = { userId, role };
         const secret = config.auth.secret;
-        if (role === 'admin') {
-            return jwt.sign(payload, secret, { expiresIn: CONSTANTS.JWT_ADMIN_ACCESS_EXPIRY }) as string;
-        }
-        // Lifetime token for app users (never expires until user logs out or logs in on another device)
-        const token = jwt.sign(payload, secret, { expiresIn: '36500d' }) as string;
+        const expiresIn =
+            role === 'admin' ? CONSTANTS.JWT_ADMIN_ACCESS_EXPIRY : '36500d';
+        const token = jwt.sign(payload, secret, { expiresIn }) as string;
         void this.registerActiveSession(userId, token);
         return token;
     }
@@ -221,7 +219,8 @@ export class AuthenticationService {
 
         const token = this.generateToken(user._id.toString(), user.userRole);
 
-        // Update last login
+        // Persist active token synchronously so previous admin sessions are invalidated immediately
+        user.currentAuthToken = token;
         user.lastLoginAt = new Date();
         await user.save();
 
@@ -1190,7 +1189,11 @@ export class AuthenticationService {
                 throw new Error('User not found');
             }
 
-            if (user.userRole === 'user' && user.currentAuthToken && user.currentAuthToken !== token) {
+            if (
+                (user.userRole === 'user' || user.userRole === 'admin') &&
+                user.currentAuthToken &&
+                user.currentAuthToken !== token
+            ) {
                 throw new Error('SESSION_TERMINATED: Your account was logged in on another device.');
             }
 
@@ -1969,6 +1972,7 @@ export class AuthenticationService {
 
         user.isOnline = false;
         user.lastActiveAt = new Date();
+        user.currentAuthToken = undefined;
         if (fcmToken && user.fcmTokens) {
             user.fcmTokens = user.fcmTokens.filter(t => t.token !== fcmToken);
         }
