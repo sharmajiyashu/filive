@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import User from '../../models/User';
 import { ForbiddenError, UnauthorizedError } from './errors';
+import { isMasterSuperAdminEmail } from '../../constants/adminAccounts';
 
 const ROUTE_MODULE_PREFIXES: Array<{ prefix: string; moduleName: string }> = [
   // User Management
@@ -83,7 +84,7 @@ const ROUTE_MODULE_PREFIXES: Array<{ prefix: string; moduleName: string }> = [
   { prefix: '/dashboard', moduleName: 'Dashboard' },
 ];
 
-const UNRESTRICTED_ADMIN_PATHS = ['/login', '/logout', '/me', '/auth/me', '/health', '/notifications', '/notification', '/country'];
+const UNRESTRICTED_ADMIN_PATHS = ['/login', '/logout', '/me', '/auth/me', '/2fa', '/change-password', '/auth/change-password', '/health', '/notifications', '/notification', '/country'];
 
 export async function adminPermissionMiddleware(req: Request, _res: Response, next: NextFunction) {
   try {
@@ -117,7 +118,7 @@ export async function adminPermissionMiddleware(req: Request, _res: Response, ne
     const callerEmail = (user.email || '').trim().toLowerCase();
     const roleName = ((user.adminRoleId as any)?.name || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
     const isRoleSuperAdmin = (user.adminRoleId as any)?.isSuperAdmin === true || roleName === 'SUPERADMIN' || roleName.includes('ADMIN');
-    const isMasterSuperAdmin = callerEmail === 'admin@example.com' || callerEmail === 'filive@gmail.com' || !user.adminRoleId;
+    const isMasterSuperAdmin = isMasterSuperAdminEmail(callerEmail) || !user.adminRoleId;
     const isSuperAdmin = isMasterSuperAdmin || isRoleSuperAdmin;
 
     if (isSuperAdmin) {
@@ -198,8 +199,7 @@ export function checkPermission(moduleName: string, featureKey?: string) {
 
       // Master Super Admins always bypass granular checks
       if (
-        user.email === 'admin@example.com' ||
-        user.email === 'filive@gmail.com' ||
+        isMasterSuperAdminEmail(user.email) ||
         (user.adminRoleId as any)?.name === 'SUPER_ADMIN' ||
         (!user.adminRoleId && user.userRole === 'admin')
       ) {

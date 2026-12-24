@@ -42,6 +42,7 @@ import hashtag from './hashtag';
 import role from './role';
 import adminUser from './adminUser';
 import coinsellerRanking from './coinsellerRanking';
+import economyReset from './economyReset';
 
 export default (router: Router): Router => {
   auth(router);
@@ -87,5 +88,6 @@ export default (router: Router): Router => {
   role(router);
   adminUser(router);
   coinsellerRanking(router);
+  economyReset(router);
   return router;
 };

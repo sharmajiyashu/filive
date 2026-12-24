@@ -7,6 +7,7 @@ export interface OtpDeliveryResult {
     success: boolean;
     channel: 'whatsapp' | 'sms';
     fallbackUsed: boolean;
+    simulated?: boolean;
     message: string;
     details?: any;
 }
@@ -285,11 +286,16 @@ export class OtpDeliveryService {
         otp: string;
         extension?: string;
         preferredChannel?: OtpChannel;
+        strictDelivery?: boolean;
+        maskInLogs?: boolean;
     }): Promise<OtpDeliveryResult> {
-        const { mobile, otp, extension = '91' } = options;
+        const { mobile, otp, extension = '91', strictDelivery = false, maskInLogs = false } = options;
         const preferred = options.preferredChannel || 'auto';
+        const logTarget = maskInLogs ? '[PROTECTED_SECURITY_NUMBER]' : mobile;
 
-        AppLogger.info(`[OtpDeliveryService] Starting OTP dispatch for mobile ${mobile}. Preferred: ${preferred}, OTP: ${otp}`);
+        AppLogger.info(
+            `[OtpDeliveryService] Starting OTP dispatch for mobile ${logTarget}. Preferred: ${preferred}${maskInLogs ? '' : `, OTP: ${otp}`}`
+        );
 
         // Strategy 1: User requested WhatsApp (or Auto) -> Try WhatsApp first, fallback to SMS
         if (preferred === 'whatsapp' || preferred === 'auto') {
@@ -299,6 +305,7 @@ export class OtpDeliveryService {
                     success: true,
                     channel: 'whatsapp',
                     fallbackUsed: false,
+                    simulated: false,
                     message: 'OTP delivered via WhatsApp successfully'
                 };
             }
@@ -310,6 +317,7 @@ export class OtpDeliveryService {
                     success: true,
                     channel: 'sms',
                     fallbackUsed: true,
+                    simulated: false,
                     message: 'WhatsApp delivery failed; OTP sent via SMS fallback'
                 };
             }
@@ -323,6 +331,7 @@ export class OtpDeliveryService {
                     success: true,
                     channel: 'sms',
                     fallbackUsed: false,
+                    simulated: false,
                     message: 'OTP delivered via SMS successfully'
                 };
             }
@@ -334,19 +343,32 @@ export class OtpDeliveryService {
                     success: true,
                     channel: 'whatsapp',
                     fallbackUsed: true,
+                    simulated: false,
                     message: 'SMS delivery failed; OTP sent via WhatsApp fallback'
                 };
             }
         }
 
+        if (strictDelivery) {
+            AppLogger.error(`[OtpDeliveryService] Strict delivery failed for ${logTarget}: no live SMS/WhatsApp provider succeeded.`);
+            return {
+                success: false,
+                channel: preferred === 'whatsapp' ? 'whatsapp' : 'sms',
+                fallbackUsed: true,
+                simulated: true,
+                message: 'Live SMS/WhatsApp delivery provider is not configured or failed.'
+            };
+        }
+
         // In development/test mode or if gateways are unconfigured, log the code and provide simulated delivery
-        AppLogger.info(`[OtpDeliveryService: SIMULATED] Verification code for ${mobile} is [ ${otp} ]. Live provider not configured in .env; fallback simulation active.`);
+        AppLogger.info(`[OtpDeliveryService: SIMULATED] Verification code for ${logTarget} is [ ${maskInLogs ? '******' : otp} ]. Live provider not configured in .env; fallback simulation active.`);
 
         const finalChannel = preferred === 'whatsapp' ? 'whatsapp' : 'sms';
         return {
             success: true,
             channel: finalChannel,
             fallbackUsed: true,
+            simulated: true,
             message: `OTP generated successfully (${finalChannel})`
         };
     }

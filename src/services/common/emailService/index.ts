@@ -41,6 +41,45 @@ export class EmailService {
     }
   }
 
+  /**
+   * Sends a critical security verification email and throws if SMTP delivery fails.
+   */
+  async sendStrictSecurityCodeEmail(options: {
+    to: string;
+    code: string;
+    actionTitle: string;
+    expiresMinutes: number;
+  }) {
+    const appName = process.env.APP_NAME || 'FiLive';
+    const subject = `🔐 ${appName} Security Verification Code (${options.actionTitle})`;
+    const htmlBody = `
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="utf-8"><title>${subject}</title></head>
+      <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background: #f8fafc;">
+        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px;">
+          <h2 style="margin: 0 0 12px; color: #0f172a;">${appName} Admin Security Approval</h2>
+          <p style="color: #475569; font-size: 14px; line-height: 1.5;">
+            A sensitive action was requested on your Super Admin account: <strong>${options.actionTitle}</strong>.
+          </p>
+          <div style="background: #0f172a; color: #ffffff; font-size: 30px; font-weight: bold; letter-spacing: 6px; text-align: center; padding: 16px; border-radius: 8px; margin: 20px 0;">
+            ${options.code}
+          </div>
+          <p style="color: #64748b; font-size: 13px; margin: 0;">
+            This verification code expires in ${options.expiresMinutes} minutes. Do not share it with anyone.
+          </p>
+        </div>
+      </body>
+      </html>
+    `;
+
+    return this.asyncSendEmail({
+      to: options.to,
+      subject,
+      htmlBody,
+    });
+  }
+
   async sendAuthOtpEmail(options: SecretEmailOptions) {
     const subject =
       options.purpose === 'REGISTRATION'

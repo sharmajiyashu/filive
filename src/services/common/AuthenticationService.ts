@@ -18,6 +18,15 @@ import { resolveCountryObject } from '../../utils/userLookup';
 import OtpDeliveryService, { OtpChannel } from './OtpDeliveryService';
 import { normalizeCoinSellerFlags } from '../../utils/activeStorePopulate';
 import admin from 'firebase-admin';
+import AdminAuditLog from '../../models/AdminAuditLog';
+import { isMasterSuperAdminEmail } from '../../constants/adminAccounts';
+import {
+    buildOtpAuthUri,
+    decryptTotpSecret,
+    encryptTotpSecret,
+    generateTotpSecret,
+    verifyTotpCode,
+} from '../../utils/totp';
 
 
 @Service()
@@ -189,24 +198,95 @@ export class AuthenticationService {
         return Math.floor(min + Math.random() * (max - min + 1)).toString();
     }
 
-    async adminLogin(email: string, password: string): Promise<{ token: string; user: any }> {
+    private async recordAdminAudit(params: {
+        action: string;
+        actorId?: string;
+        actorEmail?: string;
+        targetId?: string;
+        targetEmail?: string;
+        status: 'success' | 'failure';
+        ip?: string;
+        userAgent?: string;
+        details?: Record<string, unknown>;
+    }): Promise<void> {
+        try {
+            await AdminAuditLog.create(params);
+        } catch (err: any) {
+            AppLogger.warn(`Failed to write AdminAuditLog: ${err?.message}`);
+        }
+    }
+
+    async adminLogin(
+        email: string,
+        password: string,
+        options?: { totpCode?: string; ip?: string; userAgent?: string }
+    ): Promise<{ token: string; user: any }> {
         const cleanedEmail = (email || '').trim().toLowerCase();
         const user = await User.findOne({
             email: cleanedEmail,
             userRole: 'admin'
-        }).populate('profileImage').populate('adminRoleId');
+        })
+            .select('+twoFactorSecretEncrypted')
+            .populate('profileImage')
+            .populate('adminRoleId');
 
         if (!user || !user.password) {
+            await this.recordAdminAudit({
+                action: 'admin_login',
+                actorEmail: cleanedEmail,
+                status: 'failure',
+                ip: options?.ip,
+                userAgent: options?.userAgent,
+                details: { reason: 'account_not_found' },
+            });
             throw new Error('Invalid email or password');
+        }
+
+        if (user.loginLockedUntil && new Date(user.loginLockedUntil).getTime() > Date.now()) {
+            const unlockAt = new Date(user.loginLockedUntil).toISOString();
+            await this.recordAdminAudit({
+                action: 'admin_login',
+                actorId: user._id.toString(),
+                actorEmail: cleanedEmail,
+                status: 'failure',
+                ip: options?.ip,
+                userAgent: options?.userAgent,
+                details: { reason: 'account_locked', unlockAt },
+            });
+            throw new Error(`ACCOUNT_LOCKED: Too many failed login attempts. Try again after ${unlockAt}.`);
         }
 
         const isPasswordValid = await bcrypt.compare(password, user.password);
         if (!isPasswordValid) {
+            const attempts = (user.failedLoginAttempts || 0) + 1;
+            user.failedLoginAttempts = attempts;
+            if (attempts >= 5) {
+                user.loginLockedUntil = addMinutes(new Date(), 15);
+            }
+            await user.save();
+            await this.recordAdminAudit({
+                action: 'admin_login',
+                actorId: user._id.toString(),
+                actorEmail: cleanedEmail,
+                status: 'failure',
+                ip: options?.ip,
+                userAgent: options?.userAgent,
+                details: { reason: 'invalid_password', attempts },
+            });
             throw new Error('Invalid email or password');
         }
 
         const isDeactivated = user.isBlocked === true || (user as any).isActive === false || (user as any).status === 'inactive' || (user as any).status === 'disabled' || (user as any).status === 'suspended';
         if (isDeactivated) {
+            await this.recordAdminAudit({
+                action: 'admin_login',
+                actorId: user._id.toString(),
+                actorEmail: cleanedEmail,
+                status: 'failure',
+                ip: options?.ip,
+                userAgent: options?.userAgent,
+                details: { reason: 'account_disabled' },
+            });
             throw new Error('ACCOUNT_DISABLED: Your staff account has been deactivated or disabled by administrator.');
         }
 
@@ -217,27 +297,77 @@ export class AuthenticationService {
             }
         }
 
+        if (user.twoFactorEnabled) {
+            const suppliedCode = (options?.totpCode || '').trim();
+            if (!suppliedCode) {
+                throw new Error('2FA_REQUIRED: Google Authenticator 6-digit code is required');
+            }
+            let validTotp = false;
+            try {
+                if (user.twoFactorSecretEncrypted) {
+                    const secret = decryptTotpSecret(user.twoFactorSecretEncrypted);
+                    validTotp = verifyTotpCode(secret, suppliedCode, 1);
+                }
+            } catch {
+                validTotp = false;
+            }
+            if (!validTotp) {
+                const attempts = (user.failedLoginAttempts || 0) + 1;
+                user.failedLoginAttempts = attempts;
+                if (attempts >= 5) {
+                    user.loginLockedUntil = addMinutes(new Date(), 15);
+                }
+                await user.save();
+                await this.recordAdminAudit({
+                    action: 'admin_login_2fa',
+                    actorId: user._id.toString(),
+                    actorEmail: cleanedEmail,
+                    status: 'failure',
+                    ip: options?.ip,
+                    userAgent: options?.userAgent,
+                    details: { reason: 'invalid_totp', attempts },
+                });
+                throw new Error('Invalid Google Authenticator 2FA code');
+            }
+        }
+
         const token = this.generateToken(user._id.toString(), user.userRole);
 
         // Persist active token synchronously so previous admin sessions are invalidated immediately
         user.currentAuthToken = token;
         user.lastLoginAt = new Date();
+        user.failedLoginAttempts = 0;
+        user.loginLockedUntil = undefined;
         await user.save();
+
+        await this.recordAdminAudit({
+            action: 'admin_login',
+            actorId: user._id.toString(),
+            actorEmail: cleanedEmail,
+            status: 'success',
+            ip: options?.ip,
+            userAgent: options?.userAgent,
+            details: { twoFactorUsed: Boolean(user.twoFactorEnabled) },
+        });
 
         const cleanedUserEmail = (user.email || '').trim().toLowerCase();
         const roleName = ((user.adminRoleId as any)?.name || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
         const isRoleSuperAdmin = (user.adminRoleId as any)?.isSuperAdmin === true || roleName === 'SUPERADMIN';
-        const isMasterSuperAdmin = cleanedUserEmail === 'admin@example.com' || cleanedUserEmail === 'filive@gmail.com';
+        const isMasterSuperAdmin = isMasterSuperAdminEmail(cleanedUserEmail);
         const isSuperAdmin = isMasterSuperAdmin || isRoleSuperAdmin;
 
         const roleObj = user.adminRoleId && typeof user.adminRoleId === 'object' ? user.adminRoleId : null;
 
         const userObj: any = normalizeCoinSellerFlags((user as any).toObject ? (user as any).toObject() : user);
         delete userObj.password;
+        delete userObj.twoFactorSecretEncrypted;
+        delete userObj.twoFactorTempSecretEncrypted;
+        delete userObj.currentAuthToken;
 
         const enhancedUser = {
             ...userObj,
             isSuperAdmin,
+            twoFactorEnabled: Boolean(user.twoFactorEnabled),
             adminRole: roleObj
                 ? {
                     _id: (roleObj as any)._id,
@@ -1964,6 +2094,138 @@ export class AuthenticationService {
                 enabled: settings.email_login_enabled !== false,
             },
         };
+    }
+
+    async getAdminTwoFactorStatus(userId: string) {
+        const user = await User.findById(userId).select('twoFactorEnabled twoFactorEnabledAt email');
+        if (!user || user.userRole === 'user') {
+            throw new Error('Admin account not found');
+        }
+        return {
+            enabled: Boolean(user.twoFactorEnabled),
+            enabledAt: user.twoFactorEnabledAt || null,
+            email: user.email,
+        };
+    }
+
+    async setupAdminTwoFactor(userId: string, reqMeta?: { ip?: string; userAgent?: string }) {
+        const user = await User.findById(userId);
+        if (!user || user.userRole !== 'admin') {
+            throw new Error('Admin account not found');
+        }
+
+        const secret = generateTotpSecret();
+        user.twoFactorTempSecretEncrypted = encryptTotpSecret(secret);
+        await user.save();
+
+        await this.recordAdminAudit({
+            action: 'admin_2fa_setup',
+            actorId: user._id.toString(),
+            actorEmail: user.email,
+            status: 'success',
+            ip: reqMeta?.ip,
+            userAgent: reqMeta?.userAgent,
+        });
+
+        return {
+            manualEntryKey: secret,
+            otpauthUri: buildOtpAuthUri({
+                secret,
+                email: user.email,
+                issuer: 'FiLive Admin',
+            }),
+            issuer: 'FiLive Admin',
+        };
+    }
+
+    async enableAdminTwoFactor(
+        userId: string,
+        totpCode: string,
+        reqMeta?: { ip?: string; userAgent?: string }
+    ) {
+        const user = await User.findById(userId).select('+twoFactorTempSecretEncrypted');
+        if (!user || user.userRole !== 'admin') {
+            throw new Error('Admin account not found');
+        }
+        if (!user.twoFactorTempSecretEncrypted) {
+            throw new Error('2FA setup has not been initiated. Call setup first.');
+        }
+
+        const plainSecret = decryptTotpSecret(user.twoFactorTempSecretEncrypted);
+        if (!verifyTotpCode(plainSecret, totpCode, 1)) {
+            await this.recordAdminAudit({
+                action: 'admin_2fa_enable',
+                actorId: user._id.toString(),
+                actorEmail: user.email,
+                status: 'failure',
+                ip: reqMeta?.ip,
+                userAgent: reqMeta?.userAgent,
+                details: { reason: 'invalid_totp' },
+            });
+            throw new Error('Invalid Google Authenticator 6-digit code');
+        }
+
+        user.twoFactorSecretEncrypted = user.twoFactorTempSecretEncrypted;
+        user.twoFactorTempSecretEncrypted = undefined;
+        user.twoFactorEnabled = true;
+        user.twoFactorEnabledAt = new Date();
+        await user.save();
+
+        await this.recordAdminAudit({
+            action: 'admin_2fa_enable',
+            actorId: user._id.toString(),
+            actorEmail: user.email,
+            status: 'success',
+            ip: reqMeta?.ip,
+            userAgent: reqMeta?.userAgent,
+        });
+
+        return {
+            enabled: true,
+            enabledAt: user.twoFactorEnabledAt,
+        };
+    }
+
+    async disableAdminTwoFactor(
+        userId: string,
+        password: string,
+        totpCode: string,
+        reqMeta?: { ip?: string; userAgent?: string }
+    ) {
+        const user = await User.findById(userId).select('+twoFactorSecretEncrypted');
+        if (!user || user.userRole !== 'admin' || !user.password) {
+            throw new Error('Admin account not found');
+        }
+        if (!user.twoFactorEnabled || !user.twoFactorSecretEncrypted) {
+            throw new Error('2FA is not currently enabled');
+        }
+
+        const validPass = await bcrypt.compare(password || '', user.password);
+        if (!validPass) {
+            throw new Error('Current password is incorrect');
+        }
+
+        const plainSecret = decryptTotpSecret(user.twoFactorSecretEncrypted);
+        if (!verifyTotpCode(plainSecret, totpCode, 1)) {
+            throw new Error('Invalid Google Authenticator 6-digit code');
+        }
+
+        user.twoFactorEnabled = false;
+        user.twoFactorSecretEncrypted = undefined;
+        user.twoFactorTempSecretEncrypted = undefined;
+        user.twoFactorEnabledAt = undefined;
+        await user.save();
+
+        await this.recordAdminAudit({
+            action: 'admin_2fa_disable',
+            actorId: user._id.toString(),
+            actorEmail: user.email,
+            status: 'success',
+            ip: reqMeta?.ip,
+            userAgent: reqMeta?.userAgent,
+        });
+
+        return { enabled: false };
     }
 
     async logout(userId: string, fcmToken?: string): Promise<void> {

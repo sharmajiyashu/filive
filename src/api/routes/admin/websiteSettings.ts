@@ -8,6 +8,11 @@ import TeamApplication from '../../../models/TeamApplication';
 import User from '../../../models/User';
 import { ResponseWrapper } from '../../responseWrapper';
 import { adminAuthMiddleware } from '../../middleware/adminAuthMiddleware';
+import {
+  PRIMARY_WEBSITE_ADMIN_EMAIL,
+  isPrimaryWebsiteAdminEmail,
+  isWebsiteAdminEmail,
+} from '../../../constants/adminAccounts';
 
 export default (router: Router) => {
   const websiteRouter = Router();
@@ -23,10 +28,14 @@ export default (router: Router) => {
     const user = await User.findById(userId).select('email userRole name');
     const userEmail = (user?.email || '').trim().toLowerCase();
 
-    // STRICT: Website management is ONLY permitted for filive@gmail.com
-    const hasPermission = userEmail === 'filive@gmail.com';
+    const hasPermission = isWebsiteAdminEmail(userEmail);
 
-    return { user, userEmail, allowedEmails: ['filive@gmail.com'], hasPermission };
+    return {
+      user,
+      userEmail,
+      allowedEmails: [PRIMARY_WEBSITE_ADMIN_EMAIL],
+      hasPermission,
+    };
   }
 
   /**
@@ -41,7 +50,7 @@ export default (router: Router) => {
       if (!hasPermission) {
         return ResponseWrapper.error(
           res,
-          new Error('Access denied. Website management is strictly reserved for filive@gmail.com'),
+          new Error(`Access denied. Website management is strictly reserved for ${PRIMARY_WEBSITE_ADMIN_EMAIL}`),
           403
         );
       }
@@ -64,7 +73,7 @@ export default (router: Router) => {
         TeamApplication.countDocuments({ status: 'pending' }),
       ]);
 
-      const enquiryEmail = settings.website_enquiry_email || 'filive@gmail.com';
+      const enquiryEmail = settings.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL;
       const rechargeEnabled = settings.website_recharge_enabled !== false;
       const notificationsEnabled = settings.website_contact_notifications_enabled !== false;
       const playStoreUrl =
@@ -99,7 +108,7 @@ export default (router: Router) => {
           currentUser: {
             email: userEmail,
             hasPermission,
-            isPrimaryWebAdmin: userEmail === 'filive@gmail.com',
+            isPrimaryWebAdmin: isPrimaryWebsiteAdminEmail(userEmail),
           },
           stats: {
             websitePackagesCount,
@@ -129,7 +138,7 @@ export default (router: Router) => {
       if (!hasPermission) {
         return ResponseWrapper.error(
           res,
-          new Error('Access denied. Website management is strictly reserved for filive@gmail.com'),
+          new Error(`Access denied. Website management is strictly reserved for ${PRIMARY_WEBSITE_ADMIN_EMAIL}`),
           403
         );
       }
@@ -213,8 +222,8 @@ export default (router: Router) => {
               .filter((e: string) => e.length > 0 && e.includes('@'))
           )
         );
-        if (!cleaned.includes('filive@gmail.com')) {
-          cleaned.unshift('filive@gmail.com');
+        if (!cleaned.includes(PRIMARY_WEBSITE_ADMIN_EMAIL)) {
+          cleaned.unshift(PRIMARY_WEBSITE_ADMIN_EMAIL);
         }
         await appSettingService.updateSetting('website_permission_emails', cleaned);
       }
@@ -224,8 +233,8 @@ export default (router: Router) => {
       return ResponseWrapper.success(
         res,
         {
-          website_enquiry_email: updated.website_enquiry_email || 'filive@gmail.com',
-          website_permission_emails: updated.website_permission_emails || ['filive@gmail.com'],
+          website_enquiry_email: updated.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL,
+          website_permission_emails: updated.website_permission_emails || [PRIMARY_WEBSITE_ADMIN_EMAIL],
           website_recharge_enabled: updated.website_recharge_enabled !== false,
           website_contact_notifications_enabled:
             updated.website_contact_notifications_enabled !== false,
@@ -256,7 +265,7 @@ export default (router: Router) => {
       if (!hasPermission) {
         return ResponseWrapper.error(
           res,
-          new Error('Access denied. Website management is strictly reserved for filive@gmail.com'),
+          new Error(`Access denied. Website management is strictly reserved for ${PRIMARY_WEBSITE_ADMIN_EMAIL}`),
           403
         );
       }
@@ -269,10 +278,10 @@ export default (router: Router) => {
       const settings = await appSettingService.getSettings();
       const currentList: string[] = Array.isArray(settings.website_permission_emails)
         ? [...settings.website_permission_emails]
-        : ['filive@gmail.com'];
+        : [PRIMARY_WEBSITE_ADMIN_EMAIL];
 
-      if (!currentList.includes('filive@gmail.com')) {
-        currentList.push('filive@gmail.com');
+      if (!currentList.includes(PRIMARY_WEBSITE_ADMIN_EMAIL)) {
+        currentList.push(PRIMARY_WEBSITE_ADMIN_EMAIL);
       }
 
       if (!currentList.includes(emailToAdd)) {
@@ -300,7 +309,7 @@ export default (router: Router) => {
       if (!hasPermission) {
         return ResponseWrapper.error(
           res,
-          new Error('Access denied. Website management is strictly reserved for filive@gmail.com'),
+          new Error(`Access denied. Website management is strictly reserved for ${PRIMARY_WEBSITE_ADMIN_EMAIL}`),
           403
         );
       }
@@ -310,10 +319,10 @@ export default (router: Router) => {
         return ResponseWrapper.error(res, new Error('Email is required'), 400);
       }
 
-      if (emailToRemove === 'filive@gmail.com') {
+      if (emailToRemove === PRIMARY_WEBSITE_ADMIN_EMAIL) {
         return ResponseWrapper.error(
           res,
-          new Error('filive@gmail.com is the primary website administrator and cannot be removed'),
+          new Error(`${PRIMARY_WEBSITE_ADMIN_EMAIL} is the primary website administrator and cannot be removed`),
           400
         );
       }
@@ -321,11 +330,11 @@ export default (router: Router) => {
       const settings = await appSettingService.getSettings();
       const currentList: string[] = Array.isArray(settings.website_permission_emails)
         ? settings.website_permission_emails.map((e: string) => e.trim().toLowerCase())
-        : ['filive@gmail.com'];
+        : [PRIMARY_WEBSITE_ADMIN_EMAIL];
 
       const updated = currentList.filter((e) => e !== emailToRemove);
-      if (!updated.includes('filive@gmail.com')) {
-        updated.unshift('filive@gmail.com');
+      if (!updated.includes(PRIMARY_WEBSITE_ADMIN_EMAIL)) {
+        updated.unshift(PRIMARY_WEBSITE_ADMIN_EMAIL);
       }
 
       await appSettingService.updateSetting('website_permission_emails', updated);
@@ -350,13 +359,13 @@ export default (router: Router) => {
       if (!hasPermission) {
         return ResponseWrapper.error(
           res,
-          new Error('Access denied. Website management is strictly reserved for filive@gmail.com'),
+          new Error(`Access denied. Website management is strictly reserved for ${PRIMARY_WEBSITE_ADMIN_EMAIL}`),
           403
         );
       }
 
       const settings = await appSettingService.getSettings();
-      const targetEmail = settings.website_enquiry_email || 'filive@gmail.com';
+      const targetEmail = settings.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL;
 
       await emailService.sendWebEnquiryEmail({
         to: targetEmail,

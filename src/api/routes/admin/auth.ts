@@ -4,6 +4,10 @@ import { AuthenticationService } from "../../../services/common/AuthenticationSe
 import { ResponseWrapper } from '../../responseWrapper';
 import { validate } from '../../validators';
 import { adminLoginSchema } from '../../validators/auth';
+import { isMasterSuperAdminEmail } from '../../../constants/adminAccounts';
+import { adminAuthRateLimiter } from '../../middleware/rateLimiter';
+import { validateStrongAdminPassword } from '../../../utils/passwordPolicy';
+import AdminAuditLog from '../../../models/AdminAuditLog';
 
 export default (router: Router) => {
     const authService = Container.get(AuthenticationService);
@@ -32,13 +36,41 @@ export default (router: Router) => {
      *       200:
      *         description: Admin logged in successfully
      */
-    router.post('/login', validate(adminLoginSchema), async (req: Request, res: Response) => {
+    const getReqMeta = (req: Request) => {
+        const forwarded = req.headers['x-forwarded-for'];
+        const ip = Array.isArray(forwarded)
+            ? forwarded[0]
+            : typeof forwarded === 'string'
+                ? forwarded.split(',')[0].trim()
+                : req.ip || '';
+        const userAgent = String(req.headers['user-agent'] || '');
+        return { ip, userAgent };
+    };
+
+    router.post('/login', adminAuthRateLimiter, validate(adminLoginSchema), async (req: Request, res: Response) => {
         try {
-            const { email, password } = req.body;
-            const result = await authService.adminLogin(email, password);
+            const { email, password, totpCode, otp, code } = req.body;
+            const meta = getReqMeta(req);
+            const result = await authService.adminLogin(email, password, {
+                totpCode: totpCode || otp || code,
+                ip: meta.ip,
+                userAgent: meta.userAgent,
+            });
             return ResponseWrapper.success(res, result, 'Admin logged in successfully');
         } catch (error: any) {
-            return ResponseWrapper.error(res, error.message);
+            const msg = String(error?.message || 'Login failed');
+            if (msg.startsWith('2FA_REQUIRED:')) {
+                return res.status(401).json({
+                    success: false,
+                    code: '2FA_REQUIRED',
+                    requires2FA: true,
+                    error: 'Google Authenticator 6-digit code is required',
+                });
+            }
+            if (msg.startsWith('ACCOUNT_LOCKED:')) {
+                return ResponseWrapper.error(res, error, 429);
+            }
+            return ResponseWrapper.error(res, msg, 401);
         }
     });
 
@@ -76,7 +108,7 @@ export default (router: Router) => {
             const callerEmail = (user.email || '').trim().toLowerCase();
             const roleName = ((user.adminRoleId as any)?.name || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
             const isRoleSuperAdmin = (user.adminRoleId as any)?.isSuperAdmin === true || roleName === 'SUPERADMIN';
-            const isMasterSuperAdmin = callerEmail === 'admin@example.com' || callerEmail === 'filive@gmail.com';
+            const isMasterSuperAdmin = isMasterSuperAdminEmail(callerEmail);
             const isSuperAdmin = isMasterSuperAdmin || isRoleSuperAdmin;
 
             const roleObj = user.adminRoleId && typeof user.adminRoleId === 'object' ? user.adminRoleId : null;
@@ -171,8 +203,7 @@ export default (router: Router) => {
 
             const isDeactivated = updated.isBlocked === true || (updated as any).isActive === false || (updated as any).status === 'inactive' || (updated as any).status === 'disabled' || (updated as any).status === 'suspended';
             const isSuperAdmin =
-                updated.email === 'admin@example.com' ||
-                updated.email === 'filive@gmail.com' ||
+                isMasterSuperAdminEmail(updated.email) ||
                 (updated.adminRoleId as any)?.name === 'SUPER_ADMIN';
 
             const roleObj = updated.adminRoleId && typeof updated.adminRoleId === 'object' ? updated.adminRoleId : null;
@@ -237,8 +268,9 @@ export default (router: Router) => {
                 return ResponseWrapper.error(res, new Error('Current password is required'), 400);
             }
 
-            if (!newPassword || newPassword.length < 6) {
-                return ResponseWrapper.error(res, new Error('New password must be at least 6 characters'), 400);
+            const passwordError = validateStrongAdminPassword(newPassword);
+            if (passwordError) {
+                return ResponseWrapper.error(res, new Error(passwordError), 400);
             }
 
             if (confirmPassword && confirmPassword !== newPassword) {
@@ -257,8 +289,18 @@ export default (router: Router) => {
                 return ResponseWrapper.error(res, new Error('Current password is incorrect'), 400);
             }
 
-            user.password = await bcrypt.hash(newPassword, 10);
+            user.password = await bcrypt.hash(newPassword, 12);
             await user.save();
+
+            const meta = getReqMeta(req);
+            await AdminAuditLog.create({
+                action: 'admin_password_changed',
+                actorId: user._id,
+                actorEmail: user.email,
+                status: 'success',
+                ip: meta.ip,
+                userAgent: meta.userAgent,
+            }).catch(() => {});
 
             return ResponseWrapper.success(res, { message: 'Password changed successfully' }, 'Password changed successfully');
         } catch (error: any) {
@@ -266,8 +308,108 @@ export default (router: Router) => {
         }
     };
 
-    router.put('/change-password', changeAdminPasswordHandler);
-    router.put('/auth/change-password', changeAdminPasswordHandler);
+    router.put('/change-password', adminAuthRateLimiter, changeAdminPasswordHandler);
+    router.put('/auth/change-password', adminAuthRateLimiter, changeAdminPasswordHandler);
+
+    /**
+     * Google Authenticator (TOTP) 2FA management for authenticated admins
+     */
+    router.get('/2fa/status', async (req: Request, res: Response) => {
+        try {
+            const userId = req.user?.id;
+            if (!userId) {
+                return ResponseWrapper.error(res, new Error('Authentication required'), 401);
+            }
+            const status = await authService.getAdminTwoFactorStatus(userId);
+            return ResponseWrapper.success(res, status, '2FA status fetched successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error.message, 400);
+        }
+    });
+
+    router.post('/2fa/setup', adminAuthRateLimiter, async (req: Request, res: Response) => {
+        try {
+            const userId = req.user?.id;
+            if (!userId) {
+                return ResponseWrapper.error(res, new Error('Authentication required'), 401);
+            }
+            const result = await authService.setupAdminTwoFactor(userId, getReqMeta(req));
+            return ResponseWrapper.success(res, result, 'Scan this setup URI or enter manual key in Google Authenticator');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error.message, 400);
+        }
+    });
+
+    router.post('/2fa/enable', adminAuthRateLimiter, async (req: Request, res: Response) => {
+        try {
+            const userId = req.user?.id;
+            if (!userId) {
+                return ResponseWrapper.error(res, new Error('Authentication required'), 401);
+            }
+            const totpCode = String(req.body.totpCode || req.body.otp || req.body.code || '').trim();
+            const result = await authService.enableAdminTwoFactor(userId, totpCode, getReqMeta(req));
+            return ResponseWrapper.success(res, result, 'Google Authenticator 2FA enabled successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error.message, 400);
+        }
+    });
+
+    router.post('/2fa/disable', adminAuthRateLimiter, async (req: Request, res: Response) => {
+        try {
+            const userId = req.user?.id;
+            if (!userId) {
+                return ResponseWrapper.error(res, new Error('Authentication required'), 401);
+            }
+            const password = String(req.body.password || '');
+            const totpCode = String(req.body.totpCode || req.body.otp || req.body.code || '').trim();
+            const result = await authService.disableAdminTwoFactor(userId, password, totpCode, getReqMeta(req));
+            return ResponseWrapper.success(res, result, 'Google Authenticator 2FA disabled successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error.message, 400);
+        }
+    });
+
+    router.get('/audit-logs', async (req: Request, res: Response) => {
+        try {
+            const userId = req.user?.id;
+            const User = (await import('../../../models/User')).default;
+            const caller = userId ? await User.findById(userId).populate('adminRoleId').lean() : null;
+            const callerEmail = (caller?.email || '').trim().toLowerCase();
+            const roleName = ((caller?.adminRoleId as any)?.name || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+            const isSuper =
+                isMasterSuperAdminEmail(callerEmail) ||
+                (caller?.adminRoleId as any)?.isSuperAdmin === true ||
+                roleName === 'SUPERADMIN';
+            if (!isSuper) {
+                return ResponseWrapper.error(res, new Error('Access denied: Super Admin only'), 403);
+            }
+
+            const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+            const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
+            const skip = (page - 1) * limit;
+
+            const [logs, total] = await Promise.all([
+                AdminAuditLog.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+                AdminAuditLog.countDocuments(),
+            ]);
+
+            return ResponseWrapper.success(
+                res,
+                {
+                    logs,
+                    pagination: {
+                        page,
+                        limit,
+                        total,
+                        totalPages: Math.ceil(total / limit) || 1,
+                    },
+                },
+                'Admin security audit logs fetched successfully'
+            );
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error.message);
+        }
+    });
 
     /**
      * @swagger

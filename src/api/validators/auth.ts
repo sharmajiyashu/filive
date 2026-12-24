@@ -55,6 +55,9 @@ export const userLoginSchema = z.object({
 export const adminLoginSchema = z.object({
     email: z.string().email("Invalid email address"),
     password: z.string().min(6, "Password must be at least 6 characters"),
+    totpCode: z.string().optional(),
+    otp: z.string().optional(),
+    code: z.string().optional(),
 });
 
 export const googleLoginSchema = z.object({

@@ -16,6 +16,7 @@ import { AuthenticationService } from '../../services/common/AuthenticationServi
 import { EmailService } from '../../services/common/emailService';
 import { AppSettingService } from '../../services/common/AppSettingService';
 import { ResponseWrapper } from '../responseWrapper';
+import { PRIMARY_WEBSITE_ADMIN_EMAIL } from '../../constants/adminAccounts';
 
 /**
  * Smart resolver for User ID input:
@@ -563,7 +564,7 @@ export default (router: Router) => {
         const emailService = Container.get(EmailService);
         const settings = await appSettingService.getSettings();
         if (settings.website_contact_notifications_enabled !== false) {
-          const destinationEmail = settings.website_enquiry_email || 'filive@gmail.com';
+          const destinationEmail = settings.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL;
           await emailService.sendWebEnquiryEmail({
             to: destinationEmail,
             type: 'team_application',
@@ -613,7 +614,7 @@ export default (router: Router) => {
         const emailService = Container.get(EmailService);
         const settings = await appSettingService.getSettings();
         if (settings.website_contact_notifications_enabled !== false) {
-          const destinationEmail = settings.website_enquiry_email || 'filive@gmail.com';
+          const destinationEmail = settings.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL;
           await emailService.sendWebEnquiryEmail({
             to: destinationEmail,
             type: 'contact',
@@ -766,7 +767,7 @@ export default (router: Router) => {
         const emailService = Container.get(EmailService);
         const settings = await appSettingService.getSettings();
         if (settings.website_contact_notifications_enabled !== false) {
-          const destinationEmail = settings.website_enquiry_email || 'filive@gmail.com';
+          const destinationEmail = settings.website_enquiry_email || PRIMARY_WEBSITE_ADMIN_EMAIL;
           await emailService.sendWebEnquiryEmail({
             to: destinationEmail,
             type: 'contact',

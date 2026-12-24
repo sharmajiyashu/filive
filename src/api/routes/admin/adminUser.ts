@@ -6,6 +6,8 @@ import mongoose from 'mongoose';
 import User from '../../../models/User';
 import AdminRole from '../../../models/AdminRole';
 import { ResponseWrapper } from '../../responseWrapper';
+import { isMasterSuperAdminEmail } from '../../../constants/adminAccounts';
+import { validateStrongAdminPassword } from '../../../utils/passwordPolicy';
 
 export default (router: Router) => {
   const adminUserRouter = Router();
@@ -58,7 +60,7 @@ export default (router: Router) => {
     if (!caller || caller.userRole !== 'admin') return false;
 
     const callerEmail = (caller.email || '').trim().toLowerCase();
-    if (callerEmail === 'admin@example.com' || callerEmail === 'filive@gmail.com') {
+    if (isMasterSuperAdminEmail(callerEmail)) {
       return true;
     }
 
@@ -167,8 +169,9 @@ export default (router: Router) => {
         return ResponseWrapper.error(res, new Error('Email is required'), 400);
       }
 
-      if (!password || password.length < 6) {
-        return ResponseWrapper.error(res, new Error('Password of at least 6 characters is required'), 400);
+      const passwordError = validateStrongAdminPassword(password || '');
+      if (passwordError) {
+        return ResponseWrapper.error(res, new Error(passwordError), 400);
       }
 
       const cleanedEmail = email.trim().toLowerCase();
@@ -195,7 +198,7 @@ export default (router: Router) => {
         }
       }
 
-      const hashedPassword = await bcrypt.hash(password, 10);
+      const hashedPassword = await bcrypt.hash(password, 12);
       const fullName = (name || ((firstName || '') + ' ' + (lastName || '')).trim()).trim() || cleanedEmail.split('@')[0];
       const isBlockedVal = isActive === false || status === 'inactive' || status === 'disabled' || status === 'suspended';
       const isActiveVal = !isBlockedVal;
@@ -369,7 +372,7 @@ export default (router: Router) => {
         return ResponseWrapper.error(res, new Error('User not found'), 404);
       }
 
-      if (user.email === 'admin@example.com' || user.email === 'filive@gmail.com') {
+      if (isMasterSuperAdminEmail(user.email)) {
         return ResponseWrapper.error(res, new Error('Primary system administrator accounts cannot be deleted'), 403);
       }
 
@@ -406,8 +409,9 @@ export default (router: Router) => {
       if (!targetUserId) {
         return ResponseWrapper.error(res, new Error('Staff User ID is required'), 400);
       }
-      if (!passToSet || passToSet.length < 6) {
-        return ResponseWrapper.error(res, new Error('Password of at least 6 characters is required'), 400);
+      const passwordError = validateStrongAdminPassword(passToSet);
+      if (passwordError) {
+        return ResponseWrapper.error(res, new Error(passwordError), 400);
       }
 
       const targetUser = await User.findById(targetUserId).populate('adminRoleId');
@@ -416,15 +420,14 @@ export default (router: Router) => {
       }
 
       const callerSuperAdmin = await isCallerSuperAdmin(req.user?.id);
-      const isTargetPrimaryAdmin =
-        targetUser.email === 'admin@example.com' ||
-        targetUser.email === 'filive@gmail.com';
+      const isTargetPrimaryAdmin = isMasterSuperAdminEmail(targetUser.email);
 
       if (isTargetPrimaryAdmin && !callerSuperAdmin) {
         return ResponseWrapper.error(res, new Error('Only Super Admin can reset Primary Administrator passwords'), 403);
       }
 
-      targetUser.password = await bcrypt.hash(passToSet, 10);
+      targetUser.password = await bcrypt.hash(passToSet, 12);
+      targetUser.currentAuthToken = undefined;
       await targetUser.save();
 
       return ResponseWrapper.success(

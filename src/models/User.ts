@@ -149,6 +149,12 @@ export interface IUser extends Document {
   newHostEligibleAt?: Date;
   callRankingScore?: number;
   currentAuthToken?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorSecretEncrypted?: string;
+  twoFactorTempSecretEncrypted?: string;
+  twoFactorEnabledAt?: Date;
+  failedLoginAttempts?: number;
+  loginLockedUntil?: Date;
   isOnline?: boolean;
   lastActiveAt?: Date;
   createdAt: Date;
@@ -294,6 +300,12 @@ const UserSchema: Schema = new Schema(
     deviceId: { type: String, index: true },
     deviceModel: { type: String },
     currentAuthToken: { type: String },
+    twoFactorEnabled: { type: Boolean, default: false },
+    twoFactorSecretEncrypted: { type: String, select: false },
+    twoFactorTempSecretEncrypted: { type: String, select: false },
+    twoFactorEnabledAt: { type: Date },
+    failedLoginAttempts: { type: Number, default: 0 },
+    loginLockedUntil: { type: Date },
     blockReason: { type: String },
     blockedUntil: { type: Date },
     authProvider: { type: String, enum: ['phone', 'email', 'google', 'facebook', 'apple'], default: 'phone' },

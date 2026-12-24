@@ -2,77 +2,104 @@ import User from '../models/User';
 import * as bcrypt from 'bcrypt';
 import { superAdminRoleSeed } from './superAdminRoleSeed';
 import AppLogger from '../api/loaders/logger';
+import {
+  LEGACY_MASTER_ADMIN_EMAILS,
+  PRIMARY_SUPER_ADMIN_EMAIL,
+  PRIMARY_WEBSITE_ADMIN_EMAIL,
+} from '../constants/adminAccounts';
 
 export async function adminSeed() {
   try {
-    const adminEmail = process.env.ADMIN_EMAIL || 'admin@example.com';
-    const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@123';
-
     const superAdminRole = await superAdminRoleSeed();
 
-    const existingAdmin = await User.findOne({ email: adminEmail });
+    const superPassword =
+      process.env.SUPER_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || '';
+    const existingSuper = await User.findOne({ email: PRIMARY_SUPER_ADMIN_EMAIL });
 
-    if (existingAdmin) {
-      existingAdmin.name = existingAdmin.name || 'Super Admin';
-      existingAdmin.userRole = 'admin';
+    if (existingSuper) {
+      existingSuper.name = existingSuper.name || 'Super Admin';
+      existingSuper.userRole = 'admin';
+      existingSuper.isBlocked = false;
+      existingSuper.isActive = true;
+      existingSuper.status = 'active';
       if (superAdminRole) {
-        existingAdmin.adminRoleId = superAdminRole._id as any;
+        existingSuper.adminRoleId = superAdminRole._id as any;
       }
-      existingAdmin.updatedAt = new Date();
-      await existingAdmin.save();
-
-      AppLogger.info('✅ Admin already exists, profile and SUPER_ADMIN role updated');
-    } else {
-      const hashedPassword = await bcrypt.hash(adminPassword, 10);
+      if (superPassword) {
+        existingSuper.password = await bcrypt.hash(superPassword, 12);
+      }
+      existingSuper.updatedAt = new Date();
+      await existingSuper.save();
+      AppLogger.info(`✅ Super Admin ensured: ${PRIMARY_SUPER_ADMIN_EMAIL}`);
+    } else if (superPassword) {
+      const hashedPassword = await bcrypt.hash(superPassword, 12);
       await User.create({
         userRole: 'admin',
-        email: adminEmail,
+        email: PRIMARY_SUPER_ADMIN_EMAIL,
         password: hashedPassword,
         name: 'Super Admin',
         adminRoleId: superAdminRole?._id,
-        location: {
-          lat: 0,
-          lng: 0,
-          address: 'HQ Address',
-          city: 'City',
-          state: 'State',
-          zipcode: '000000',
-        },
+        isBlocked: false,
+        isActive: true,
+        status: 'active',
       });
-      AppLogger.info('✅ Admin created with SUPER_ADMIN role');
+      AppLogger.info(`✅ Super Admin created: ${PRIMARY_SUPER_ADMIN_EMAIL}`);
+    } else {
+      AppLogger.warn(
+        `⚠️ Skipping creation of ${PRIMARY_SUPER_ADMIN_EMAIL}: set SUPER_ADMIN_PASSWORD to create.`
+      );
     }
 
-    // Seed website admin: filive@gmail.com
-    const filiveEmail = 'filive@gmail.com';
-    const filivePassword = process.env.FILIVE_ADMIN_PASSWORD || 'Filive@123';
-    const existingFilive = await User.findOne({ email: filiveEmail });
+    const webPassword =
+      process.env.WEBSITE_ADMIN_PASSWORD || process.env.FILIVE_ADMIN_PASSWORD || '';
+    const existingWeb = await User.findOne({ email: PRIMARY_WEBSITE_ADMIN_EMAIL });
 
-    if (!existingFilive) {
-      const filiveHashed = await bcrypt.hash(filivePassword, 10);
+    if (existingWeb) {
+      existingWeb.name = existingWeb.name || 'FiLive Website Admin';
+      existingWeb.userRole = 'admin';
+      existingWeb.isBlocked = false;
+      existingWeb.isActive = true;
+      existingWeb.status = 'active';
+      if (superAdminRole && !existingWeb.adminRoleId) {
+        existingWeb.adminRoleId = superAdminRole._id as any;
+      }
+      if (webPassword) {
+        existingWeb.password = await bcrypt.hash(webPassword, 12);
+      }
+      await existingWeb.save();
+      AppLogger.info(`✅ Website Admin ensured: ${PRIMARY_WEBSITE_ADMIN_EMAIL}`);
+    } else if (webPassword) {
+      const webHashed = await bcrypt.hash(webPassword, 12);
       await User.create({
         userRole: 'admin',
-        email: filiveEmail,
-        password: filiveHashed,
+        email: PRIMARY_WEBSITE_ADMIN_EMAIL,
+        password: webHashed,
         name: 'FiLive Website Admin',
         adminRoleId: superAdminRole?._id,
-        location: {
-          lat: 0,
-          lng: 0,
-          address: 'HQ Website Address',
-          city: 'Bangalore',
-          state: 'Karnataka',
-          zipcode: '560001',
-        },
+        isBlocked: false,
+        isActive: true,
+        status: 'active',
       });
-      AppLogger.info('✅ filive@gmail.com created with Website Admin privileges & SUPER_ADMIN role');
+      AppLogger.info(`✅ Website Admin created: ${PRIMARY_WEBSITE_ADMIN_EMAIL}`);
     } else {
-      existingFilive.userRole = 'admin';
-      if (superAdminRole && !existingFilive.adminRoleId) {
-        existingFilive.adminRoleId = superAdminRole._id as any;
-      }
-      await existingFilive.save();
-      AppLogger.info('✅ filive@gmail.com ensured admin role & SUPER_ADMIN assigned');
+      AppLogger.warn(
+        `⚠️ Skipping creation of ${PRIMARY_WEBSITE_ADMIN_EMAIL}: set WEBSITE_ADMIN_PASSWORD to create.`
+      );
     }
+
+    await User.updateMany(
+      { email: { $in: [...LEGACY_MASTER_ADMIN_EMAILS] } },
+      {
+        $set: {
+          isBlocked: true,
+          isActive: false,
+          status: 'disabled',
+        },
+        $unset: {
+          currentAuthToken: 1,
+        },
+      }
+    );
   } catch (error) {
     AppLogger.error('❌ Admin seeder failed', error);
   }
