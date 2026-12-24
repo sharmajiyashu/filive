@@ -4,8 +4,12 @@ export interface ISecurityApprovalChallenge extends Document {
   challengeId: string;
   actorId: mongoose.Types.ObjectId;
   action: 'USER_ECONOMY_RESET';
-  emailOtpHash: string;
-  mobileOtpHash: string;
+  provider?: 'msg91_widget' | 'local';
+  emailOtpRequired?: boolean;
+  emailReqId?: string | null;
+  mobileReqId?: string | null;
+  emailOtpHash?: string;
+  mobileOtpHash?: string;
   attempts: number;
   expiresAt: Date;
   consumedAt?: Date | null;
@@ -17,8 +21,12 @@ const SecurityApprovalChallengeSchema: Schema = new Schema(
     challengeId: { type: String, required: true, unique: true, index: true },
     actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     action: { type: String, enum: ['USER_ECONOMY_RESET'], required: true },
-    emailOtpHash: { type: String, required: true },
-    mobileOtpHash: { type: String, required: true },
+    provider: { type: String, enum: ['msg91_widget', 'local'], default: 'msg91_widget' },
+    emailOtpRequired: { type: Boolean, default: true },
+    emailReqId: { type: String, default: null },
+    mobileReqId: { type: String, default: null },
+    emailOtpHash: { type: String, required: false },
+    mobileOtpHash: { type: String, required: false },
     attempts: { type: Number, default: 0 },
     expiresAt: { type: Date, required: true },
     consumedAt: { type: Date, default: null },

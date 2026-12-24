@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { Container, Inject, Service } from 'typedi';
+import axios from 'axios';
+import { Container, Service } from 'typedi';
 import config from '../../config';
 import User from '../../models/User';
 import CoinHistory from '../../models/CoinHistory';
@@ -7,8 +8,8 @@ import GatewayOrder from '../../models/GatewayOrder';
 import PayoutRequest from '../../models/PayoutRequest';
 import AdminAuditLog from '../../models/AdminAuditLog';
 import SecurityApprovalChallenge from '../../models/SecurityApprovalChallenge';
-import { EmailService } from '../common/emailService';
-import OtpDeliveryService from '../common/OtpDeliveryService';
+import AppLogger from '../../api/loaders/logger';
+import { AppSettingService } from '../common/AppSettingService';
 import { decryptTotpSecret, verifyTotpCode } from '../../utils/totp';
 import {
   PRIMARY_SUPER_ADMIN_EMAIL,
@@ -111,7 +112,98 @@ export async function executeUserEconomyReset(): Promise<EconomyResetResult> {
 
 @Service()
 export class EconomyResetService {
-  constructor(@Inject() private emailService: EmailService) {}
+  private async getMsg91Config(): Promise<{
+    widgetId: string;
+    tokenAuth: string;
+    authKey: string;
+  }> {
+    const settings = await Container.get(AppSettingService).getSettings();
+    const widgetId = String(settings.msg91_widget_id || process.env.MSG91_WIDGET_ID || '').trim();
+    const tokenAuth = String(settings.msg91_auth_token || process.env.MSG91_AUTH_TOKEN || '').trim();
+    const authKey = String(settings.msg91_auth_key || process.env.MSG91_AUTH_KEY || '').trim();
+
+    if (!widgetId || !tokenAuth) {
+      throw new Error('MSG91 Widget credentials (MSG91_WIDGET_ID, MSG91_AUTH_TOKEN) are not configured on the server.');
+    }
+
+    return { widgetId, tokenAuth, authKey };
+  }
+
+  private extractMsg91ReqId(resData: any): string {
+    const direct = resData?.reqId || resData?.data?.reqId;
+    if (typeof direct === 'string' && direct.trim()) {
+      return direct.trim();
+    }
+    if (resData?.message && typeof resData.message === 'object') {
+      const nested = resData.message.reqId || resData.message.requestId;
+      if (typeof nested === 'string' && nested.trim()) {
+        return nested.trim();
+      }
+    }
+    if (typeof resData?.message === 'string' && resData.message.trim() && !resData.message.includes(' ')) {
+      return resData.message.trim();
+    }
+    return '';
+  }
+
+  private async sendMsg91WidgetOtp(identifier: string): Promise<string> {
+    const { widgetId, tokenAuth, authKey } = await this.getMsg91Config();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authKey) {
+      headers.authkey = authKey;
+    }
+
+    const response = await axios.post(
+      'https://api.msg91.com/api/v5/widget/sendOtp',
+      {
+        widgetId,
+        tokenAuth,
+        identifier,
+      },
+      { headers, timeout: 10000 }
+    );
+
+    const resData = response.data || {};
+    if (resData.type !== 'success' && resData.status !== 'success') {
+      throw new Error(
+        typeof resData.message === 'string' ? resData.message : 'MSG91 failed to send OTP'
+      );
+    }
+
+    const reqId = this.extractMsg91ReqId(resData);
+    if (!reqId) {
+      throw new Error('MSG91 did not return a valid reqId');
+    }
+    return reqId;
+  }
+
+  private async verifyMsg91WidgetOtp(reqId: string, otp: string): Promise<boolean> {
+    const { widgetId, tokenAuth, authKey } = await this.getMsg91Config();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authKey) {
+      headers.authkey = authKey;
+    }
+
+    try {
+      const response = await axios.post(
+        'https://api.msg91.com/api/v5/widget/verifyOtp',
+        {
+          widgetId,
+          tokenAuth,
+          reqId,
+          otp,
+        },
+        { headers, timeout: 10000 }
+      );
+      const resData = response.data || {};
+      return resData.type === 'success' || resData.status === 'success';
+    } catch (err: any) {
+      AppLogger.warn(
+        `[EconomyResetService] MSG91 verifyOtp failed: ${err?.response?.data?.message || err?.message}`
+      );
+      return false;
+    }
+  }
 
   private async assertPrimarySuperAdmin(userId: string) {
     const caller = await User.findById(userId).select('+twoFactorSecretEncrypted');
@@ -136,13 +228,14 @@ export class EconomyResetService {
   ): Promise<{
     challengeId: string;
     expiresInMinutes: number;
+    emailOtpSent: boolean;
+    mobileOtpSent: boolean;
+    otpMode: 'dual_msg91' | 'mobile_msg91';
     preview: EconomyResetPreview;
   }> {
     const caller = await this.assertPrimarySuperAdmin(userId);
 
     const challengeId = crypto.randomUUID();
-    const emailOtp = crypto.randomInt(100000, 1000000).toString();
-    const mobileOtp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MINUTES * 60 * 1000);
 
     // Invalidate any prior unconsumed challenges for this actor
@@ -151,41 +244,30 @@ export class EconomyResetService {
       { $set: { consumedAt: new Date() } }
     );
 
-    await SecurityApprovalChallenge.create({
-      challengeId,
-      actorId: caller._id,
-      action: 'USER_ECONOMY_RESET',
-      emailOtpHash: hashSecurityOtp(challengeId, 'email', emailOtp),
-      mobileOtpHash: hashSecurityOtp(challengeId, 'mobile', mobileOtp),
-      expiresAt,
-    });
-
     const { mobile, extension } = getEconomyResetSecurityMobile();
+    const mobileIdentifier = `${extension}${mobile}`.replace(/\D/g, '');
+
+    let mobileReqId = '';
+    let emailReqId: string | null = null;
 
     try {
-      await this.emailService.sendStrictSecurityCodeEmail({
-        to: caller.email,
-        code: emailOtp,
-        actionTitle: 'User Economy Reset (Coins, Beans, Wealth & Charm)',
-        expiresMinutes: CHALLENGE_TTL_MINUTES,
-      });
+      mobileReqId = await this.sendMsg91WidgetOtp(mobileIdentifier);
 
-      const smsRes = await OtpDeliveryService.deliverOtp({
-        mobile,
-        extension,
-        otp: mobileOtp,
-        preferredChannel: 'sms',
-        strictDelivery: true,
-        maskInLogs: true,
-      });
-
-      if (!smsRes.success) {
-        throw new Error(
-          'Security mobile OTP could not be delivered. Verify live SMS/WhatsApp provider configuration on the server.'
-        );
+      if (caller.email) {
+        try {
+          emailReqId = await this.sendMsg91WidgetOtp(caller.email.trim());
+        } catch (emailOtpErr: any) {
+          AppLogger.warn(
+            `[EconomyResetService] MSG91 email OTP skipped (widget may be SMS-only): ${emailOtpErr?.response?.data?.message || emailOtpErr?.message}`
+          );
+          emailReqId = null;
+        }
       }
     } catch (deliveryErr: any) {
-      await SecurityApprovalChallenge.deleteOne({ challengeId }).catch(() => {});
+      const errMsg =
+        deliveryErr?.response?.data?.message ||
+        deliveryErr?.message ||
+        'MSG91 OTP delivery failed';
       await AdminAuditLog.create({
         action: 'economy_reset_otp_request',
         actorId: caller._id,
@@ -193,10 +275,21 @@ export class EconomyResetService {
         status: 'failure',
         ip: meta?.ip,
         userAgent: meta?.userAgent,
-        details: { reason: deliveryErr?.message || 'delivery_failed' },
+        details: { reason: errMsg },
       }).catch(() => {});
-      throw deliveryErr;
+      throw new Error(errMsg);
     }
+
+    await SecurityApprovalChallenge.create({
+      challengeId,
+      actorId: caller._id,
+      action: 'USER_ECONOMY_RESET',
+      provider: 'msg91_widget',
+      emailOtpRequired: Boolean(emailReqId),
+      emailReqId,
+      mobileReqId,
+      expiresAt,
+    });
 
     await AdminAuditLog.create({
       action: 'economy_reset_otp_request',
@@ -205,13 +298,16 @@ export class EconomyResetService {
       status: 'success',
       ip: meta?.ip,
       userAgent: meta?.userAgent,
-      details: { challengeId },
+      details: { challengeId, emailOtpSent: Boolean(emailReqId), mobileOtpSent: true },
     }).catch(() => {});
 
     const preview = await getEconomyResetPreview();
     return {
       challengeId,
       expiresInMinutes: CHALLENGE_TTL_MINUTES,
+      emailOtpSent: Boolean(emailReqId),
+      mobileOtpSent: true,
+      otpMode: emailReqId ? 'dual_msg91' : 'mobile_msg91',
       preview,
     };
   }
@@ -220,7 +316,7 @@ export class EconomyResetService {
     userId: string,
     payload: {
       challengeId: string;
-      emailCode: string;
+      emailCode?: string;
       mobileOtp: string;
       totpCode?: string;
     },
@@ -232,8 +328,8 @@ export class EconomyResetService {
     const emailCode = String(payload.emailCode || '').replace(/\s+/g, '').trim();
     const mobileOtp = String(payload.mobileOtp || '').replace(/\s+/g, '').trim();
 
-    if (!challengeId || !/^\d{6}$/.test(emailCode) || !/^\d{6}$/.test(mobileOtp)) {
-      throw new Error('challengeId, 6-digit emailCode, and 6-digit mobileOtp are required');
+    if (!challengeId || !/^\d{4,8}$/.test(mobileOtp)) {
+      throw new Error('challengeId and valid mobileOtp are required');
     }
 
     if (caller.twoFactorEnabled) {
@@ -269,14 +365,39 @@ export class EconomyResetService {
       throw new Error('Maximum verification attempts exceeded. Request new codes.');
     }
 
-    const emailMatch = constantTimeHexEqual(
-      challenge.emailOtpHash,
-      hashSecurityOtp(challengeId, 'email', emailCode)
-    );
-    const mobileMatch = constantTimeHexEqual(
-      challenge.mobileOtpHash,
-      hashSecurityOtp(challengeId, 'mobile', mobileOtp)
-    );
+    const requiresEmailOtp = challenge.emailOtpRequired !== false;
+    if (requiresEmailOtp && !/^\d{4,8}$/.test(emailCode)) {
+      throw new Error('emailCode is required');
+    }
+
+    let emailMatch = !requiresEmailOtp;
+    let mobileMatch = false;
+
+    if (challenge.provider === 'msg91_widget' || challenge.mobileReqId) {
+      mobileMatch = challenge.mobileReqId
+        ? await this.verifyMsg91WidgetOtp(challenge.mobileReqId, mobileOtp)
+        : false;
+      if (requiresEmailOtp) {
+        emailMatch = challenge.emailReqId
+          ? await this.verifyMsg91WidgetOtp(challenge.emailReqId, emailCode)
+          : false;
+      }
+    } else {
+      mobileMatch = challenge.mobileOtpHash
+        ? constantTimeHexEqual(
+            challenge.mobileOtpHash,
+            hashSecurityOtp(challengeId, 'mobile', mobileOtp)
+          )
+        : false;
+      if (requiresEmailOtp) {
+        emailMatch = challenge.emailOtpHash
+          ? constantTimeHexEqual(
+              challenge.emailOtpHash,
+              hashSecurityOtp(challengeId, 'email', emailCode)
+            )
+          : false;
+      }
+    }
 
     if (!emailMatch || !mobileMatch) {
       challenge.attempts += 1;
@@ -300,7 +421,7 @@ export class EconomyResetService {
         },
       }).catch(() => {});
 
-      throw new Error('Invalid email code or mobile OTP');
+      throw new Error(requiresEmailOtp ? 'Invalid email code or mobile OTP' : 'Invalid mobile OTP');
     }
 
     const claimed = await SecurityApprovalChallenge.findOneAndUpdate(
