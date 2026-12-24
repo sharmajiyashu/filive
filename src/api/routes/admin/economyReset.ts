@@ -1,14 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { ResponseWrapper } from '../../responseWrapper';
-import { createRateLimiter } from '../../middleware/rateLimiter';
 import { getEconomyResetServiceInstance } from '../../../services/admin/EconomyResetService';
-
-const economyResetLimiter = createRateLimiter({
-  windowMs: 15 * 60 * 1000,
-  maxRequests: 5,
-  keyPrefix: 'admin-economy-reset',
-  message: 'Too many economy reset requests. Please wait 15 minutes and try again.',
-});
 
 function getReqMeta(req: Request) {
   const forwarded = req.headers['x-forwarded-for'];
@@ -56,7 +48,7 @@ export default (router: Router) => {
    * POST /v1/api/admin/economy-reset/request-otp
    * Dispatches verification codes to Super Admin email and hidden security mobile
    */
-  resetRouter.post('/request-otp', economyResetLimiter, async (req: Request, res: Response) => {
+  resetRouter.post('/request-otp', async (req: Request, res: Response) => {
     try {
       const userId = req.user?.id;
       if (!userId) {
@@ -81,7 +73,6 @@ export default (router: Router) => {
    */
   resetRouter.post(
     '/verify-and-execute',
-    economyResetLimiter,
     async (req: Request, res: Response) => {
       try {
         const userId = req.user?.id;
