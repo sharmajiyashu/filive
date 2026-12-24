@@ -10,6 +10,7 @@ import AdminAuditLog from '../../models/AdminAuditLog';
 import SecurityApprovalChallenge from '../../models/SecurityApprovalChallenge';
 import AppLogger from '../../api/loaders/logger';
 import { AppSettingService } from '../common/AppSettingService';
+import OtpDeliveryService from '../common/OtpDeliveryService';
 import { decryptTotpSecret, verifyTotpCode } from '../../utils/totp';
 import {
   PRIMARY_SUPER_ADMIN_EMAIL,
@@ -118,15 +119,41 @@ export class EconomyResetService {
     authKey: string;
   }> {
     const settings = await Container.get(AppSettingService).getSettings();
-    const widgetId = String(settings.msg91_widget_id || process.env.MSG91_WIDGET_ID || '').trim();
-    const tokenAuth = String(settings.msg91_auth_token || process.env.MSG91_AUTH_TOKEN || '').trim();
+    const widgetId = String(
+      process.env.ADMIN_MSG91_WIDGET_ID ||
+        settings.msg91_widget_id ||
+        process.env.MSG91_WIDGET_ID ||
+        ''
+    ).trim();
+    const tokenAuth = String(
+      process.env.ADMIN_MSG91_AUTH_TOKEN ||
+        settings.msg91_auth_token ||
+        process.env.MSG91_AUTH_TOKEN ||
+        ''
+    ).trim();
     const authKey = String(settings.msg91_auth_key || process.env.MSG91_AUTH_KEY || '').trim();
 
     if (!widgetId || !tokenAuth) {
-      throw new Error('MSG91 Widget credentials (MSG91_WIDGET_ID, MSG91_AUTH_TOKEN) are not configured on the server.');
+      throw new Error(
+        'MSG91 Widget credentials (ADMIN_MSG91_WIDGET_ID / MSG91_WIDGET_ID and token) are not configured on the server.'
+      );
     }
 
     return { widgetId, tokenAuth, authKey };
+  }
+
+  private hasServerSmsProvider(): boolean {
+    return Boolean(
+      (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) ||
+        process.env.FAST2SMS_API_KEY ||
+        process.env.TWOFACTOR_API_KEY ||
+        (process.env.TWILIO_ACCOUNT_SID &&
+          process.env.TWILIO_AUTH_TOKEN &&
+          process.env.TWILIO_SMS_FROM) ||
+        process.env.SMS_GATEWAY_URL ||
+        (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) ||
+        process.env.WHATSAPP_GATEWAY_URL
+    );
   }
 
   private extractMsg91ReqId(resData: any): string {
@@ -247,27 +274,50 @@ export class EconomyResetService {
     const { mobile, extension } = getEconomyResetSecurityMobile();
     const mobileIdentifier = `${extension}${mobile}`.replace(/\D/g, '');
 
-    let mobileReqId = '';
+    let mobileReqId: string | null = null;
     let emailReqId: string | null = null;
+    let localMobileOtpHash: string | undefined;
+    let provider: 'msg91_widget' | 'local' = 'msg91_widget';
 
     try {
-      mobileReqId = await this.sendMsg91WidgetOtp(mobileIdentifier);
+      if (this.hasServerSmsProvider()) {
+        provider = 'local';
+        const mobileOtp = crypto.randomInt(100000, 1000000).toString();
+        localMobileOtpHash = hashSecurityOtp(challengeId, 'mobile', mobileOtp);
+        const smsRes = await OtpDeliveryService.deliverOtp({
+          mobile,
+          extension,
+          otp: mobileOtp,
+          preferredChannel: 'sms',
+          strictDelivery: true,
+          maskInLogs: true,
+        });
+        if (!smsRes.success) {
+          throw new Error('Security mobile OTP could not be delivered via SMS/WhatsApp provider.');
+        }
+      } else {
+        mobileReqId = await this.sendMsg91WidgetOtp(mobileIdentifier);
 
-      if (caller.email) {
-        try {
-          emailReqId = await this.sendMsg91WidgetOtp(caller.email.trim());
-        } catch (emailOtpErr: any) {
-          AppLogger.warn(
-            `[EconomyResetService] MSG91 email OTP skipped (widget may be SMS-only): ${emailOtpErr?.response?.data?.message || emailOtpErr?.message}`
-          );
-          emailReqId = null;
+        if (caller.email) {
+          try {
+            emailReqId = await this.sendMsg91WidgetOtp(caller.email.trim());
+          } catch (emailOtpErr: any) {
+            AppLogger.warn(
+              `[EconomyResetService] MSG91 email OTP skipped (widget may be SMS-only): ${emailOtpErr?.response?.data?.message || emailOtpErr?.message}`
+            );
+            emailReqId = null;
+          }
         }
       }
     } catch (deliveryErr: any) {
-      const errMsg =
+      let errMsg =
         deliveryErr?.response?.data?.message ||
         deliveryErr?.message ||
         'MSG91 OTP delivery failed';
+      if (String(errMsg).toLowerCase().includes('web requests are not allowed for this widget')) {
+        errMsg =
+          'MSG91 blocked this request because "Mobile Integration" is enabled on this Widget ID. Either create a separate Web OTP Widget in MSG91 Dashboard and set ADMIN_MSG91_WIDGET_ID + ADMIN_MSG91_AUTH_TOKEN in .env, OR add MSG91_TEMPLATE_ID in .env for server-side SMS OTP.';
+      }
       await AdminAuditLog.create({
         action: 'economy_reset_otp_request',
         actorId: caller._id,
@@ -284,10 +334,11 @@ export class EconomyResetService {
       challengeId,
       actorId: caller._id,
       action: 'USER_ECONOMY_RESET',
-      provider: 'msg91_widget',
+      provider,
       emailOtpRequired: Boolean(emailReqId),
       emailReqId,
       mobileReqId,
+      mobileOtpHash: localMobileOtpHash,
       expiresAt,
     });
 
