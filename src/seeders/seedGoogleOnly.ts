@@ -23,7 +23,7 @@ if (cliMongoUri) {
 }
 
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
-  '44206032482-lg0n8nouesd1qhdq25i8bvigd12q9dai.apps.googleusercontent.com';
+  '44206032482-6tf9dsui0jval880vnbs82vholpjb7jq.apps.googleusercontent.com';
 const DRY_RUN = process.argv.includes('--dry-run');
 
 export async function seedGoogleSettings() {
