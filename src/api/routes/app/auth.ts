@@ -245,6 +245,87 @@ export default (router: Router) => {
     });
 
     /**
+     * Browser-based Google OAuth 2.0 Start (SHA-1 independent fallback/primary flow)
+     * GET /v1/api/app/auth/google/start
+     */
+    router.get('/auth/google/start', async (req: Request, res: Response) => {
+        try {
+            const callbackUrl = req.query.callbackUrl?.toString();
+            const redirectUri = req.query.redirectUri?.toString();
+            const authUrl = await authService.buildGoogleOAuthUrl({
+                callbackUrl,
+                redirectUri,
+            });
+            return res.redirect(302, authUrl);
+        } catch (error: any) {
+            const redirectBase =
+                req.query.redirectUri?.toString() === 'fivo://google-auth'
+                    ? 'fivo://google-auth'
+                    : 'filive://google-auth';
+            const msg = encodeURIComponent(error?.message || 'Google login unavailable');
+            return res.redirect(302, `${redirectBase}?error=${msg}`);
+        }
+    });
+
+    /**
+     * Browser-based Google OAuth 2.0 Callback
+     * GET /v1/api/app/auth/google/callback
+     */
+    router.get('/auth/google/callback', async (req: Request, res: Response) => {
+        try {
+            const { redirectUrl } = await authService.handleGoogleOAuthCallback({
+                code: req.query.code?.toString(),
+                state: req.query.state?.toString(),
+                error: req.query.error?.toString(),
+                error_description: req.query.error_description?.toString(),
+            });
+            const safeEscaped = redirectUrl.replace(/"/g, '&quot;');
+            const jsUrl = JSON.stringify(redirectUrl);
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            return res.status(200).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Returning to FiLive...</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; background: #120b24; color: #fff; text-align: center; padding: 24px; }
+    .card { max-width: 360px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); border-radius: 20px; padding: 28px 22px; }
+    .btn { display: inline-block; margin-top: 16px; padding: 12px 24px; border-radius: 999px; background: linear-gradient(90deg,#7C6FCD,#EF0083); color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; }
+    p { font-size: 13px; color: rgba(255,255,255,0.75); margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0;font-size:18px;">Google Sign-In Complete</h2>
+    <p>Redirecting back to FiLive...</p>
+    <a class="btn" href="${safeEscaped}">Continue to FiLive</a>
+  </div>
+  <script>
+    window.location.replace(${jsUrl});
+  </script>
+</body>
+</html>`);
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error);
+        }
+    });
+
+    /**
+     * Exchange Google OAuth handoff token for verified social user data
+     * POST /v1/api/app/auth/google/handoff
+     */
+    router.post('/auth/google/handoff', async (req: Request, res: Response) => {
+        try {
+            const handoff = (req.body?.handoff || req.query?.handoff || '').toString();
+            const data = authService.exchangeGoogleOAuthHandoff(handoff);
+            return ResponseWrapper.success(res, data, 'Google OAuth handoff verified');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error, 400);
+        }
+    });
+
+    /**
      * @swagger
      * /app/auth/google:
      *   post:

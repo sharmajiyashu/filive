@@ -1,6 +1,7 @@
 import { Container, Inject, Service } from "typedi";
 import mongoose from "mongoose";
 import axios from "axios";
+import crypto from "crypto";
 import User, { IUser } from '../../models/User';
 import { BannedDevice } from '../../models/BannedDevice';
 import Follow from '../../models/Follow';
@@ -1381,6 +1382,292 @@ export class AuthenticationService {
                 message: deliveryResult.message
             };
         }
+    }
+
+    /**
+     * Build Google Web OAuth 2.0 authorization URL (SHA-1 independent browser flow)
+     */
+    async buildGoogleOAuthUrl(params: {
+        callbackUrl?: string;
+        redirectUri?: string;
+    }): Promise<string> {
+        const settings = await this.appSettingService.getSettings();
+        if (settings.google_login_enabled === false) {
+            throw new Error('Google login is currently disabled by administrator');
+        }
+
+        const clientId = (
+            settings.google_client_id ||
+            config.google.clientId ||
+            '44206032482-lg0n8nouesd1qhdq25i8bvigd12q9dai.apps.googleusercontent.com'
+        )
+            .toString()
+            .trim();
+        const clientSecret = (
+            settings.google_client_secret ||
+            process.env.GOOGLE_CLIENT_SECRET ||
+            ''
+        )
+            .toString()
+            .trim();
+
+        if (!clientId || !clientSecret) {
+            throw new Error(
+                'Google Web OAuth is not configured. Please set Google Web Client ID and Client Secret in Admin Panel -> App Settings.'
+            );
+        }
+
+        const defaultCallbackUrl =
+            (process.env.GOOGLE_OAUTH_CALLBACK_URL || '').trim() ||
+            'https://filive.in/api/v1/api/app/auth/google/callback';
+
+        const requestedCallback = (params.callbackUrl || '').trim();
+        const allowedCallbacks = new Set<string>([
+            'https://filive.in/api/v1/api/app/auth/google/callback',
+            'https://www.filive.in/api/v1/api/app/auth/google/callback',
+            'https://filive.in/v1/api/app/auth/google/callback',
+            'https://www.filive.in/v1/api/app/auth/google/callback',
+            defaultCallbackUrl,
+        ]);
+        if (config.backend.url) {
+            const base = config.backend.url.replace(/\/$/, '');
+            allowedCallbacks.add(`${base}/v1/api/app/auth/google/callback`);
+            allowedCallbacks.add(`${base}/api/v1/api/app/auth/google/callback`);
+        }
+
+        let callbackUrl = defaultCallbackUrl;
+        if (requestedCallback) {
+            if (
+                allowedCallbacks.has(requestedCallback) ||
+                /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?\/(api\/)?v1\/api\/app\/auth\/google\/callback$/i.test(
+                    requestedCallback
+                )
+            ) {
+                callbackUrl = requestedCallback;
+            }
+        }
+
+        const requestedRedirect = (params.redirectUri || '').trim();
+        const redirectUri =
+            requestedRedirect === 'fivo://google-auth'
+                ? 'fivo://google-auth'
+                : 'filive://google-auth';
+
+        const stateToken = jwt.sign(
+            {
+                type: 'google_oauth_state',
+                callbackUrl,
+                redirectUri,
+                clientId,
+                nonce: crypto.randomBytes(12).toString('hex'),
+            },
+            config.auth.secret,
+            { expiresIn: '10m' }
+        );
+
+        const query = new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: callbackUrl,
+            response_type: 'code',
+            scope: 'openid email profile',
+            prompt: 'select_account',
+            state: stateToken,
+        });
+
+        return `https://accounts.google.com/o/oauth2/v2/auth?${query.toString()}`;
+    }
+
+    /**
+     * Handle Google Web OAuth callback: exchange code for tokens & build app deep-link redirect
+     */
+    async handleGoogleOAuthCallback(query: {
+        code?: string;
+        state?: string;
+        error?: string;
+        error_description?: string;
+    }): Promise<{ redirectUrl: string }> {
+        let redirectUri = 'filive://google-auth';
+        let callbackUrl =
+            (process.env.GOOGLE_OAUTH_CALLBACK_URL || '').trim() ||
+            'https://filive.in/api/v1/api/app/auth/google/callback';
+        let stateClientId = '';
+
+        try {
+            if (query.state) {
+                const decodedState = jwt.verify(query.state, config.auth.secret) as any;
+                if (decodedState?.type === 'google_oauth_state') {
+                    if (
+                        decodedState.redirectUri === 'filive://google-auth' ||
+                        decodedState.redirectUri === 'fivo://google-auth'
+                    ) {
+                        redirectUri = decodedState.redirectUri;
+                    }
+                    if (typeof decodedState.callbackUrl === 'string' && decodedState.callbackUrl) {
+                        callbackUrl = decodedState.callbackUrl;
+                    }
+                    if (typeof decodedState.clientId === 'string') {
+                        stateClientId = decodedState.clientId;
+                    }
+                }
+            }
+        } catch (err: any) {
+            AppLogger.warn(`Google OAuth callback state verification failed: ${err?.message}`);
+            return {
+                redirectUrl: `${redirectUri}?error=${encodeURIComponent('Google sign-in session expired. Please try again.')}`,
+            };
+        }
+
+        if (query.error) {
+            if (query.error === 'access_denied') {
+                return { redirectUrl: `${redirectUri}?cancelled=1` };
+            }
+            const errMsg = query.error_description || query.error;
+            return {
+                redirectUrl: `${redirectUri}?error=${encodeURIComponent(errMsg)}`,
+            };
+        }
+
+        if (!query.code) {
+            return {
+                redirectUrl: `${redirectUri}?error=${encodeURIComponent('Missing Google authorization code.')}`,
+            };
+        }
+
+        const settings = await this.appSettingService.getSettings();
+        const clientId = (
+            stateClientId ||
+            settings.google_client_id ||
+            config.google.clientId ||
+            '44206032482-lg0n8nouesd1qhdq25i8bvigd12q9dai.apps.googleusercontent.com'
+        )
+            .toString()
+            .trim();
+        const clientSecret = (
+            settings.google_client_secret ||
+            process.env.GOOGLE_CLIENT_SECRET ||
+            ''
+        )
+            .toString()
+            .trim();
+
+        if (!clientId || !clientSecret) {
+            return {
+                redirectUrl: `${redirectUri}?error=${encodeURIComponent('Google Web OAuth is not configured on server.')}`,
+            };
+        }
+
+        try {
+            const tokenParams = new URLSearchParams({
+                code: query.code,
+                client_id: clientId,
+                client_secret: clientSecret,
+                redirect_uri: callbackUrl,
+                grant_type: 'authorization_code',
+            });
+
+            const tokenRes = await axios.post(
+                'https://oauth2.googleapis.com/token',
+                tokenParams.toString(),
+                {
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    timeout: 10000,
+                }
+            );
+
+            const idToken = (tokenRes.data?.id_token || '').toString().trim();
+            const accessToken = (tokenRes.data?.access_token || '').toString().trim();
+
+            if (!idToken && !accessToken) {
+                return {
+                    redirectUrl: `${redirectUri}?error=${encodeURIComponent('Google did not return an authentication token.')}`,
+                };
+            }
+
+            let socialId = '';
+            let email = '';
+            let name = '';
+            let photoUrl = '';
+
+            if (idToken) {
+                try {
+                    const infoRes = await axios.get(
+                        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+                        { timeout: 8000 }
+                    );
+                    socialId = (infoRes.data?.sub || infoRes.data?.user_id || '').toString();
+                    email = (infoRes.data?.email || '').toString().toLowerCase().trim();
+                    name = (infoRes.data?.name || infoRes.data?.given_name || '').toString();
+                    photoUrl = (infoRes.data?.picture || '').toString();
+                } catch (_) {}
+            }
+
+            if ((!socialId || !email) && accessToken) {
+                const userinfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+                    headers: { Authorization: `Bearer ${accessToken}` },
+                    timeout: 8000,
+                });
+                socialId = socialId || (userinfoRes.data?.sub || '').toString();
+                email = email || (userinfoRes.data?.email || '').toString().toLowerCase().trim();
+                name = name || (userinfoRes.data?.name || '').toString();
+                photoUrl = photoUrl || (userinfoRes.data?.picture || '').toString();
+            }
+
+            const handoffToken = jwt.sign(
+                {
+                    type: 'google_oauth_handoff',
+                    socialId,
+                    email,
+                    name,
+                    photoUrl,
+                    idToken,
+                    accessToken,
+                },
+                config.auth.secret,
+                { expiresIn: '3m' }
+            );
+
+            return {
+                redirectUrl: `${redirectUri}?handoff=${encodeURIComponent(handoffToken)}`,
+            };
+        } catch (err: any) {
+            const detail =
+                err?.response?.data?.error_description ||
+                err?.response?.data?.error ||
+                err?.message ||
+                'Google token exchange failed';
+            AppLogger.warn(`Google OAuth token exchange failed: ${detail}`);
+            return {
+                redirectUrl: `${redirectUri}?error=${encodeURIComponent(String(detail))}`,
+            };
+        }
+    }
+
+    /**
+     * Exchange short-lived Google OAuth handoff token for verified social user credentials
+     */
+    exchangeGoogleOAuthHandoff(handoffToken: string): {
+        socialId: string;
+        email: string;
+        name: string;
+        photoUrl: string;
+        idToken: string;
+        accessToken: string;
+    } {
+        if (!handoffToken || !handoffToken.trim()) {
+            throw new Error('Missing handoff token');
+        }
+        const decoded = jwt.verify(handoffToken.trim(), config.auth.secret) as any;
+        if (!decoded || decoded.type !== 'google_oauth_handoff') {
+            throw new Error('Invalid or expired Google sign-in session');
+        }
+        return {
+            socialId: String(decoded.socialId || ''),
+            email: String(decoded.email || ''),
+            name: String(decoded.name || ''),
+            photoUrl: String(decoded.photoUrl || ''),
+            idToken: String(decoded.idToken || ''),
+            accessToken: String(decoded.accessToken || ''),
+        };
     }
 
     /**
