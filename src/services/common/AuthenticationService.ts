@@ -227,7 +227,6 @@ export class AuthenticationService {
             email: cleanedEmail,
             userRole: 'admin'
         })
-            .select('+twoFactorSecretEncrypted')
             .populate('profileImage')
             .populate('adminRoleId');
 
@@ -298,40 +297,6 @@ export class AuthenticationService {
             }
         }
 
-        if (user.twoFactorEnabled) {
-            const suppliedCode = (options?.totpCode || '').trim();
-            if (!suppliedCode) {
-                throw new Error('2FA_REQUIRED: Google Authenticator 6-digit code is required');
-            }
-            let validTotp = false;
-            try {
-                if (user.twoFactorSecretEncrypted) {
-                    const secret = decryptTotpSecret(user.twoFactorSecretEncrypted);
-                    validTotp = verifyTotpCode(secret, suppliedCode, 1);
-                }
-            } catch {
-                validTotp = false;
-            }
-            if (!validTotp) {
-                const attempts = (user.failedLoginAttempts || 0) + 1;
-                user.failedLoginAttempts = attempts;
-                if (attempts >= 5) {
-                    user.loginLockedUntil = addMinutes(new Date(), 15);
-                }
-                await user.save();
-                await this.recordAdminAudit({
-                    action: 'admin_login_2fa',
-                    actorId: user._id.toString(),
-                    actorEmail: cleanedEmail,
-                    status: 'failure',
-                    ip: options?.ip,
-                    userAgent: options?.userAgent,
-                    details: { reason: 'invalid_totp', attempts },
-                });
-                throw new Error('Invalid Google Authenticator 2FA code');
-            }
-        }
-
         const token = this.generateToken(user._id.toString(), user.userRole);
 
         // Persist active token synchronously so previous admin sessions are invalidated immediately
@@ -348,7 +313,7 @@ export class AuthenticationService {
             status: 'success',
             ip: options?.ip,
             userAgent: options?.userAgent,
-            details: { twoFactorUsed: Boolean(user.twoFactorEnabled) },
+            details: { twoFactorUsed: false },
         });
 
         const cleanedUserEmail = (user.email || '').trim().toLowerCase();
