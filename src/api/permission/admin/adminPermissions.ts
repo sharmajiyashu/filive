@@ -297,7 +297,11 @@ export const allAdminPermissions: PermissionModule[] = [
     enabled: true,
     features: {
       'websiteSettings:view': { enabled: true, description: 'View website configuration, hero banners, and SEO' },
-      'websiteSettings:manage': { enabled: true, description: 'Save website settings and access emails' },
+      'websiteSettings:manage': { enabled: true, description: 'Save website settings and notifications' },
+      'websitePackages:view': { enabled: true, description: 'View website coin recharge packages' },
+      'websitePackages:create': { enabled: true, description: 'Create website coin recharge packages' },
+      'websitePackages:edit': { enabled: true, description: 'Edit website coin recharge packages' },
+      'websitePackages:delete': { enabled: true, description: 'Delete website coin recharge packages' },
       'teamApplications:view': { enabled: true, description: 'View creator and agency applications' },
       'teamApplications:review': { enabled: true, description: 'Approve or reject team applications' },
       'contactMessages:view': { enabled: true, description: 'View contact form messages' },

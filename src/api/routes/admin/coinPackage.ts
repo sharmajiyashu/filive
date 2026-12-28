@@ -4,6 +4,20 @@ import CoinPackage from '../../../models/CoinPackage';
 import CoinHistory, { NON_COMPLETED_COIN_STATUSES } from '../../../models/CoinHistory';
 import { ResponseWrapper } from '../../responseWrapper';
 import { adminAuthMiddleware } from '../../middleware/adminAuthMiddleware';
+import { assertAdminAnyPermission, PermissionRequirement } from '../../middleware/checkPermission';
+
+function packagePermissionRequirements(
+  audience: string | undefined,
+  action: 'view' | 'create' | 'edit' | 'delete'
+): PermissionRequirement[] {
+  const reqs: PermissionRequirement[] = [
+    { moduleName: 'Recharge & Coin Packages', featureKey: `plans:${action}` },
+  ];
+  if ((audience || '').trim().toLowerCase() === 'website') {
+    reqs.push({ moduleName: 'Website Management', featureKey: `websitePackages:${action}` });
+  }
+  return reqs;
+}
 
 export default (router: Router) => {
   const coinPackageRouter = Router();
@@ -13,6 +27,10 @@ export default (router: Router) => {
   coinPackageRouter.get('/', async (req: any, res: Response) => {
     try {
       const audience = req.query.audience?.toString();
+      await assertAdminAnyPermission(
+        req.user?.id,
+        packagePermissionRequirements(audience, 'view')
+      );
       const query: any = {};
       if (audience === 'user' || audience === 'seller') {
         // Include legacy 'all' packages in both modules until migrated
@@ -81,7 +99,7 @@ export default (router: Router) => {
         }
       }, 'Coin packages with monthly statistics fetched successfully');
     } catch (error: any) {
-      return ResponseWrapper.error(res, error);
+      return ResponseWrapper.error(res, error, error?.status || 400);
     }
   });
 
@@ -91,10 +109,14 @@ export default (router: Router) => {
       if (body.targetAudience && !['user', 'seller', 'website', 'all'].includes(body.targetAudience)) {
         return ResponseWrapper.error(res, new Error("targetAudience must be 'user', 'seller', 'website', or 'all'"), 400);
       }
+      await assertAdminAnyPermission(
+        req.user?.id,
+        packagePermissionRequirements(body.targetAudience, 'create')
+      );
       const pkg = await CoinPackage.create(body);
       return ResponseWrapper.success(res, pkg, 'Coin package created successfully');
     } catch (error: any) {
-      return ResponseWrapper.error(res, error);
+      return ResponseWrapper.error(res, error, error?.status || 400);
     }
   });
 
@@ -104,19 +126,39 @@ export default (router: Router) => {
       if (body.targetAudience && !['user', 'seller', 'website', 'all'].includes(body.targetAudience)) {
         return ResponseWrapper.error(res, new Error("targetAudience must be 'user', 'seller', 'website', or 'all'"), 400);
       }
+      const existing = await CoinPackage.findById(req.params.id);
+      if (!existing) {
+        return ResponseWrapper.error(res, new Error('Coin package not found'), 404);
+      }
+      const effectiveAudience =
+        existing.targetAudience === 'website' && (!body.targetAudience || body.targetAudience === 'website')
+          ? 'website'
+          : (body.targetAudience || existing.targetAudience);
+      await assertAdminAnyPermission(
+        req.user?.id,
+        packagePermissionRequirements(effectiveAudience, 'edit')
+      );
       const pkg = await CoinPackage.findByIdAndUpdate(req.params.id, body, { new: true });
       return ResponseWrapper.success(res, pkg, 'Coin package updated successfully');
     } catch (error: any) {
-      return ResponseWrapper.error(res, error);
+      return ResponseWrapper.error(res, error, error?.status || 400);
     }
   });
 
   coinPackageRouter.delete('/:id', async (req: any, res: Response) => {
     try {
+      const existing = await CoinPackage.findById(req.params.id);
+      if (!existing) {
+        return ResponseWrapper.error(res, new Error('Coin package not found'), 404);
+      }
+      await assertAdminAnyPermission(
+        req.user?.id,
+        packagePermissionRequirements(existing.targetAudience, 'delete')
+      );
       await CoinPackage.findByIdAndDelete(req.params.id);
       return ResponseWrapper.success(res, null, 'Coin package deleted successfully');
     } catch (error: any) {
-      return ResponseWrapper.error(res, error);
+      return ResponseWrapper.error(res, error, error?.status || 400);
     }
   });
 

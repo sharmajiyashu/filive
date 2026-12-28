@@ -130,45 +130,63 @@ export async function adminPermissionMiddleware(req: Request, _res: Response, ne
       return next(new ForbiddenError(new Error('No active administrative role assigned to this staff account')));
     }
 
-    // Match route to required module with specific contextual overrides
-    let requiredModule: string | null = null;
+    // Match route to required module(s) with specific contextual overrides
+    let requiredModules: string[] = [];
 
     if (
       checkPath.includes('coinseller') ||
       checkPath.includes('coin-trader') ||
       checkPath.includes('coin-seller')
     ) {
-      requiredModule = 'Coin Trader';
+      requiredModules = ['Coin Trader'];
     } else if (checkPath.includes('video-verification')) {
-      requiredModule = 'Video Verifications';
+      requiredModules = ['Video Verifications'];
     } else if (
       checkPath.includes('verified-user') ||
       checkPath.includes('/users/verified') ||
       checkPath.includes('/user/verified')
     ) {
-      requiredModule = 'Verified Users';
+      requiredModules = ['Verified Users'];
+    } else if (
+      rawPath.startsWith('/coin-package') ||
+      rawPath.startsWith('/coinpackage')
+    ) {
+      const reqAudience = String(req.query?.audience || req.body?.targetAudience || '')
+        .trim()
+        .toLowerCase();
+      // For website packages or :id updates/deletes (verified in route), allow Website Management or Recharge & Coin Packages
+      if (reqAudience === 'website' || /^\/coin-?package\/[^/]+/.test(rawPath)) {
+        requiredModules = ['Recharge & Coin Packages', 'Website Management'];
+      } else {
+        requiredModules = ['Recharge & Coin Packages'];
+      }
     } else {
       // Find matching prefix with longest prefix first
       const sortedPrefixes = [...ROUTE_MODULE_PREFIXES].sort((a, b) => b.prefix.length - a.prefix.length);
       const matched = sortedPrefixes.find((item) => rawPath.startsWith(item.prefix.toLowerCase()));
       if (matched) {
-        requiredModule = matched.moduleName;
+        requiredModules = [matched.moduleName];
       }
     }
 
-    if (!requiredModule) {
+    if (requiredModules.length === 0) {
       // If not specifically mapped to a restricted module, allow
       return next();
     }
 
     const permissions: any[] = role.permissions || [];
-    const modulePerm = permissions.find(
-      (m: any) => (m.moduleName || '').trim().toLowerCase() === requiredModule.toLowerCase()
-    );
+    const hasAnyModulePerm = requiredModules.some((modName) => {
+      const modulePerm = permissions.find(
+        (m: any) => (m.moduleName || '').trim().toLowerCase() === modName.toLowerCase()
+      );
+      return Boolean(modulePerm && modulePerm.enabled !== false);
+    });
 
-    if (!modulePerm || modulePerm.enabled === false) {
+    if (!hasAnyModulePerm) {
       return next(
-        new ForbiddenError(new Error(`Access denied: You do not have permission for module "${requiredModule}"`))
+        new ForbiddenError(
+          new Error(`Access denied: You do not have permission for module "${requiredModules.join('" or "')}"`)
+        )
       );
     }
 
@@ -178,59 +196,75 @@ export async function adminPermissionMiddleware(req: Request, _res: Response, ne
   }
 }
 
+export interface PermissionRequirement {
+  moduleName: string;
+  featureKey?: string;
+}
+
+export async function assertAdminAnyPermission(
+  userId: string | undefined,
+  requirements: PermissionRequirement[]
+): Promise<void> {
+  if (!userId) {
+    throw new UnauthorizedError(new Error('Authentication required'));
+  }
+
+  const user = await User.findById(userId).populate('adminRoleId');
+  if (!user || user.userRole !== 'admin') {
+    throw new ForbiddenError(new Error('Access denied: Administrators only'));
+  }
+
+  if (user.isBlocked) {
+    throw new UnauthorizedError(
+      new Error('ACCOUNT_DISABLED: Your staff account has been deactivated or disabled')
+    );
+  }
+
+  // Master Super Admins and Super Admin role always bypass granular checks
+  const role = user.adminRoleId as any;
+  const roleName = (role?.name || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+  if (
+    isMasterSuperAdminEmail(user.email) ||
+    role?.isSuperAdmin === true ||
+    roleName === 'SUPERADMIN' ||
+    (!user.adminRoleId && user.userRole === 'admin')
+  ) {
+    return;
+  }
+
+  if (!role || role.isActive === false) {
+    throw new ForbiddenError(new Error('No active role assigned to this staff account'));
+  }
+
+  const permissions: any[] = role.permissions || [];
+  const satisfied = requirements.some(({ moduleName, featureKey }) => {
+    const matchedModule = permissions.find(
+      (m: any) => m.moduleName?.toLowerCase() === moduleName.toLowerCase()
+    );
+    if (!matchedModule || matchedModule.enabled === false) {
+      return false;
+    }
+    if (featureKey && matchedModule.features) {
+      const feature = matchedModule.features[featureKey];
+      if (feature && feature.enabled === false) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (!satisfied) {
+    const labels = requirements.map((r) => `"${r.moduleName}"`).join(' or ');
+    throw new ForbiddenError(
+      new Error(`Access denied: You do not have permission for module ${labels}`)
+    );
+  }
+}
+
 export function checkPermission(moduleName: string, featureKey?: string) {
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
-      const userId = req.user?.id;
-      if (!userId) {
-        return next(new UnauthorizedError(new Error('Authentication required')));
-      }
-
-      const user = await User.findById(userId).populate('adminRoleId');
-      if (!user || user.userRole !== 'admin') {
-        return next(new ForbiddenError(new Error('Access denied: Administrators only')));
-      }
-
-      if (user.isBlocked) {
-        return next(
-          new UnauthorizedError(new Error('ACCOUNT_DISABLED: Your staff account has been deactivated or disabled'))
-        );
-      }
-
-      // Master Super Admins always bypass granular checks
-      if (
-        isMasterSuperAdminEmail(user.email) ||
-        (user.adminRoleId as any)?.name === 'SUPER_ADMIN' ||
-        (!user.adminRoleId && user.userRole === 'admin')
-      ) {
-        return next();
-      }
-
-      const role = user.adminRoleId as any;
-      if (!role || role.isActive === false) {
-        return next(new ForbiddenError(new Error('No active role assigned to this staff account')));
-      }
-
-      const permissions = role.permissions || [];
-      const matchedModule = permissions.find(
-        (m: any) => m.moduleName?.toLowerCase() === moduleName.toLowerCase()
-      );
-
-      if (!matchedModule || matchedModule.enabled === false) {
-        return next(
-          new ForbiddenError(new Error(`Access denied: You do not have permission for module "${moduleName}"`))
-        );
-      }
-
-      if (featureKey && matchedModule.features) {
-        const feature = matchedModule.features[featureKey];
-        if (feature && feature.enabled === false) {
-          return next(
-            new ForbiddenError(new Error(`Access denied: You do not have permission to execute "${featureKey}"`))
-          );
-        }
-      }
-
+      await assertAdminAnyPermission(req.user?.id, [{ moduleName, featureKey }]);
       next();
     } catch (err: any) {
       next(err);
