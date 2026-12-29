@@ -4,8 +4,19 @@ import AgencyHost from '../../models/AgencyHost';
 import Room from '../../models/Room';
 import Message from '../../models/Message';
 import User from '../../models/User';
+import { subDays, subMonths } from 'date-fns';
 import { getUserCountryAndLevels, toPlainObject } from '../../utils/userLookup';
-import { lastCompletedAgencyWeek } from '../../utils/istTime';
+import {
+  endOfIstDay,
+  endOfIstMonth,
+  istYmd,
+  last7IstDays,
+  lastCompletedAgencyWeek,
+  parseIstYmd,
+  startOfIstDay,
+  startOfIstMonth,
+  startOfIstWeek,
+} from '../../utils/istTime';
 import AppLogger from '../../api/loaders/logger';
 import mongoose from 'mongoose';
 import { ChatService } from './ChatService';
@@ -83,29 +94,108 @@ export class AgencyService {
     return null;
   }
 
-  private async getCommissionDetails(agency: InstanceType<typeof Agency>) {
+  private resolveAgencyDataRange(filters?: {
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+  }) {
+    const now = new Date();
+    const customStart = parseIstYmd(filters?.startDate);
+    const customEnd = parseIstYmd(filters?.endDate);
+    if (customStart && customEnd) {
+      if (customStart > customEnd) {
+        throw new Error('start_date cannot be after end_date');
+      }
+      return {
+        range: 'custom',
+        start: startOfIstDay(customStart),
+        end: endOfIstDay(customEnd),
+        start_date: istYmd(customStart),
+        end_date: istYmd(customEnd),
+      };
+    }
+
+    const rawRange = (filters?.range || 'last_30_days').trim().toLowerCase();
+    let start = startOfIstDay(subDays(now, 29));
+    let end = endOfIstDay(now);
+    let range = rawRange || 'last_30_days';
+
+    if (range === 'last_7_days') {
+      const seven = last7IstDays(now);
+      start = seven.start;
+      end = seven.end;
+    } else if (range === 'this_week') {
+      start = startOfIstWeek(now);
+      end = endOfIstDay(now);
+    } else if (range === 'last_week') {
+      const completed = lastCompletedAgencyWeek(now);
+      start = completed.start;
+      end = completed.end;
+    } else if (range === 'this_month') {
+      start = startOfIstMonth(now);
+      end = endOfIstMonth(now);
+    } else if (range === 'last_month') {
+      const prevMonth = subMonths(now, 1);
+      start = startOfIstMonth(prevMonth);
+      end = endOfIstMonth(prevMonth);
+    } else if (range === 'last_90_days') {
+      start = startOfIstDay(subDays(now, 89));
+      end = endOfIstDay(now);
+    } else {
+      range = 'last_30_days';
+      start = startOfIstDay(subDays(now, 29));
+      end = endOfIstDay(now);
+    }
+
+    return {
+      range,
+      start,
+      end,
+      start_date: istYmd(start),
+      end_date: istYmd(end),
+    };
+  }
+
+  private async getCommissionDetails(
+    agency: InstanceType<typeof Agency>,
+    filters?: { range?: string; startDate?: string; endDate?: string }
+  ) {
     const ownerId = (agency.creatorId as any)._id?.toString() || agency.creatorId.toString();
     const dashboard = await this.agencyCommissionService.getDashboardStats(
       agency._id.toString(),
       ownerId
     );
 
-    const period = await this.agencyCommissionService.getCompletedPeriodMetrics(agency._id);
-    const { start, end } = lastCompletedAgencyWeek();
-    const hostIds = await AgencyHost.find({
-      agencyId: agency._id,
-      status: 'ACCEPTED',
-    }).distinct('userId');
+    const resolvedRange = this.resolveAgencyDataRange(filters);
+    const { range, start, end, start_date, end_date } = resolvedRange;
+
+    const [periodBreakdown, hostIds] = await Promise.all([
+      this.agencyCommissionService.getAgencyHostEarningBreakdown(
+        agency._id.toString(),
+        start,
+        end
+      ),
+      AgencyHost.find({
+        agencyId: agency._id,
+        status: 'ACCEPTED',
+      }).distinct('userId'),
+    ]);
+
+    const memberIds = Array.from(
+      new Set([ownerId, ...hostIds.map((id) => id.toString())])
+    ).map((id) => new mongoose.Types.ObjectId(id));
 
     const rooms = await Room.find({
-      hostId: { $in: hostIds },
+      hostId: { $in: memberIds },
       startedAt: { $lte: end },
+      $or: [{ endedAt: { $gte: start } }, { status: 'live' }],
     }).select('startedAt endedAt status');
 
     let totalLiveDurationSeconds = 0;
+    const nowMs = Date.now();
     rooms.forEach((room) => {
       const sessionStart = room.startedAt.getTime();
-      const sessionEnd = (room.status === 'live' ? new Date() : room.endedAt || room.startedAt).getTime();
+      const sessionEnd = (room.status === 'live' ? new Date(nowMs) : room.endedAt || room.startedAt).getTime();
       const clippedStart = Math.max(sessionStart, start.getTime());
       const clippedEnd = Math.min(sessionEnd, end.getTime());
       totalLiveDurationSeconds += Math.max(0, Math.round((clippedEnd - clippedStart) / 1000));
@@ -115,30 +205,51 @@ export class AgencyService {
     const minutes = Math.floor((totalLiveDurationSeconds % 3600) / 60);
     const secs = totalLiveDurationSeconds % 60;
     const pad = (n: number) => n.toString().padStart(2, '0');
-    const effectiveHostEarnings = (agency.thisWeekHostEarnings || 0) > 0 ? agency.thisWeekHostEarnings : (period.last7DaysEarnings || 0);
-    const effectiveCommission = (agency.thisWeekCommission || 0) > 0 ? agency.thisWeekCommission : (period.myCommission || 0);
-    const effectiveRate = dashboard.currentCommissionRate || period.commissionRate || agency.commissionRate || 10;
-    const effectiveEarningHostNo = dashboard.activeHosts > 0 ? dashboard.activeHosts : period.earningHostNo;
+
+    const effectiveRate =
+      dashboard.slabProgress?.currentCommissionRate ??
+      dashboard.currentCommissionRate ??
+      agency.commissionRate ??
+      10;
+
+    const includesCurrentWeek =
+      end.getTime() >= (dashboard.currentCycleStart ? new Date(dashboard.currentCycleStart).getTime() : 0);
+    const periodHostEarnings = Math.max(
+      periodBreakdown.totalEligibleBeans || 0,
+      includesCurrentWeek ? (agency.thisWeekHostEarnings || 0) : 0
+    );
+    const periodCommission =
+      effectiveRate > 0
+        ? Math.round(((periodHostEarnings * effectiveRate) / 100) * 100) / 100
+        : 0;
+    const periodEarningHostNo = periodBreakdown.hosts.filter((h) => h.netEligibleBeans > 0).length;
+    const effectiveActiveHosts =
+      periodEarningHostNo > 0 ? periodEarningHostNo : dashboard.activeHosts;
+
     return {
       ...dashboard,
       commissionRate: effectiveRate,
       currentCommissionRate: effectiveRate,
-      last7DaysCommission: effectiveCommission,
-      last30DaysCommission: effectiveCommission,
-      totalEarnings: effectiveHostEarnings,
-      hostEarnings: effectiveHostEarnings,
-      myCommission: effectiveCommission,
-      last7DaysEarnings: effectiveHostEarnings,
-      last30DaysEarnings: effectiveHostEarnings,
-      earningHostNo: effectiveEarningHostNo,
-      activeHosts: dashboard.activeHosts,
+      last7DaysCommission: periodCommission,
+      last30DaysCommission: periodCommission,
+      totalEarnings: periodHostEarnings,
+      hostEarnings: periodHostEarnings,
+      totalHostEarnings: periodHostEarnings,
+      myCommission: periodCommission,
+      last7DaysEarnings: periodHostEarnings,
+      last30DaysEarnings: periodHostEarnings,
+      earningHostNo: periodEarningHostNo,
+      activeHosts: effectiveActiveHosts,
       totalHosts: dashboard.totalHosts,
       inviteAgencyEarning: 0,
       inviteAgencyWithEarning: 0,
       inviteCommission: 0,
       totalLiveDurationSeconds,
       totalLiveDuration: `${pad(hours)}:${pad(minutes)}:${pad(secs)}`,
-      slabProgress: dashboard.slabProgress || period.slabProgress,
+      range,
+      startDate: start_date,
+      endDate: end_date,
+      slabProgress: dashboard.slabProgress,
     };
   } /*
 
@@ -415,7 +526,11 @@ export class AgencyService {
     return await Agency.find({ ...filter, isVerified: true, status: 'approved' }).populate('countryId').populate('creatorId', 'name profileImage');
   }
 
-  public async getAgency(id: string, requesterId?: string) {
+  public async getAgency(
+    id: string,
+    requesterId?: string,
+    filters?: { range?: string; startDate?: string; endDate?: string }
+  ) {
     const agency = await Agency.findById(id)
       .populate('countryId')
       .populate({ path: 'creatorId', select: 'name profileImage userId', populate: { path: 'profileImage' } });
@@ -427,13 +542,18 @@ export class AgencyService {
     const isOwner = !requesterId || (creatorId === requesterId);
     const isHost = requesterId ? await AgencyHost.exists({ agencyId: agency._id, userId: requesterId, status: { $in: ['ACCEPTED', 'approved'] } }) : false;
     if (isOwner || isHost) {
-      result.commissionDetails = await this.getCommissionDetails(agency);
+      result.commissionDetails = await this.getCommissionDetails(agency, filters);
+      result.commissionRate = result.commissionDetails.currentCommissionRate;
+      result.totalEarnings = result.commissionDetails.totalEarnings;
     }
 
     return result;
   }
 
-  public async getMyAgency(userId: string) {
+  public async getMyAgency(
+    userId: string,
+    filters?: { range?: string; startDate?: string; endDate?: string }
+  ) {
     let agency = await Agency.findOne({
       creatorId: userId,
       status: { $ne: 'rejected' },
@@ -462,7 +582,9 @@ export class AgencyService {
     }
 
     const result: any = agency.toObject();
-    result.commissionDetails = await this.getCommissionDetails(agency);
+    result.commissionDetails = await this.getCommissionDetails(agency, filters);
+    result.commissionRate = result.commissionDetails.currentCommissionRate;
+    result.totalEarnings = result.commissionDetails.totalEarnings;
     return result;
   }
 

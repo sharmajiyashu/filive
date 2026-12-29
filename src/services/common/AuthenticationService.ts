@@ -1751,10 +1751,10 @@ export class AuthenticationService {
             return false;
         };
 
-        let verified = await verifyWithIdToken(idTokenToVerify);
+        let verified = false;
 
-        // Exchange native SDK serverAuthCode with Client Secret if provided & not yet verified
-        if (!verified && payload.serverAuthCode && payload.serverAuthCode.trim() !== '') {
+        // 1. Exchange native SDK serverAuthCode with Client ID + Client Secret when provided
+        if (payload.serverAuthCode && payload.serverAuthCode.trim() !== '') {
             const clientId = (
                 settings.google_client_id ||
                 config.google.clientId ||
@@ -1788,10 +1788,18 @@ export class AuthenticationService {
                     if (exchangedId) idTokenToVerify = exchangedId;
                     if (exchangedAccess) accessTokenToVerify = exchangedAccess;
                     verified = await verifyWithIdToken(idTokenToVerify);
+                    if (!verified && exchangedAccess) {
+                        verified = await verifyWithAccessToken(exchangedAccess);
+                    }
                 } catch (err: any) {
                     AppLogger.warn(`Google serverAuthCode exchange failed: ${err?.response?.data?.error_description || err?.message}`);
                 }
             }
+        }
+
+        // 2. Fallback to ID token / Access token verification if serverAuthCode was absent or already consumed
+        if (!verified) {
+            verified = await verifyWithIdToken(idTokenToVerify);
         }
 
         if (!verified) {

@@ -120,7 +120,12 @@ export default (router: Router) => {
    */
   agencyRouter.get('/my', async (req: any, res: Response) => {
     try {
-      const result = await agencyService.getMyAgency(req.user.id);
+      const filters = {
+        range: req.query.range?.toString(),
+        startDate: req.query.start_date?.toString() || req.query.startDate?.toString(),
+        endDate: req.query.end_date?.toString() || req.query.endDate?.toString(),
+      };
+      const result = await agencyService.getMyAgency(req.user.id, filters);
       return ResponseWrapper.success(res, result, 'Agency details fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
@@ -969,7 +974,12 @@ export default (router: Router) => {
    */
   agencyRouter.get('/:id', async (req: any, res: Response) => {
     try {
-      const result = await agencyService.getAgency(req.params.id, req.user.id);
+      const filters = {
+        range: req.query.range?.toString(),
+        startDate: req.query.start_date?.toString() || req.query.startDate?.toString(),
+        endDate: req.query.end_date?.toString() || req.query.endDate?.toString(),
+      };
+      const result = await agencyService.getAgency(req.params.id, req.user.id, filters);
       return ResponseWrapper.success(res, result, 'Agency details fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
