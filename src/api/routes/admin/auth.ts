@@ -49,15 +49,24 @@ export default (router: Router) => {
 
     router.post('/login', adminAuthRateLimiter, validate(adminLoginSchema), async (req: Request, res: Response) => {
         try {
-            const { email, password } = req.body;
+            const { email, password, totpCode, otp, code } = req.body;
             const meta = getReqMeta(req);
             const result = await authService.adminLogin(email, password, {
+                totpCode: totpCode || otp || code,
                 ip: meta.ip,
                 userAgent: meta.userAgent,
             });
             return ResponseWrapper.success(res, result, 'Admin logged in successfully');
         } catch (error: any) {
             const msg = String(error?.message || 'Login failed');
+            if (msg.startsWith('2FA_REQUIRED:')) {
+                return res.status(401).json({
+                    success: false,
+                    code: '2FA_REQUIRED',
+                    requires2FA: true,
+                    error: 'Google Authenticator 6-digit code is required',
+                });
+            }
             if (msg.startsWith('ACCOUNT_LOCKED:')) {
                 return ResponseWrapper.error(res, error, 429);
             }
@@ -118,6 +127,7 @@ export default (router: Router) => {
                 mobile: user.mobile,
                 userRole: user.userRole,
                 isSuperAdmin,
+                twoFactorEnabled: Boolean(user.twoFactorEnabled),
                 adminRole: roleObj
                     ? {
                         _id: (roleObj as any)._id,
@@ -213,6 +223,7 @@ export default (router: Router) => {
                 phoneExt: updated.phoneExt,
                 userRole: updated.userRole,
                 isSuperAdmin,
+                twoFactorEnabled: Boolean(updated.twoFactorEnabled),
                 adminRole: roleObj
                     ? {
                         _id: (roleObj as any)._id,

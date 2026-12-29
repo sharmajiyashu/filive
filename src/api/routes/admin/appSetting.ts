@@ -359,6 +359,7 @@ export default (router: Router) => {
         parseBoolSetting('payment_gateway_googleplay_strict_verify');
         parseBoolSetting('payment_gateway_applepay_enabled');
         parseBoolSetting('recharge_promo_enabled');
+        parseBoolSetting('home_live_tab_enabled');
 
         const promoTextKeys = [
           'recharge_promo_title',

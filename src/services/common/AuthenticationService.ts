@@ -227,6 +227,7 @@ export class AuthenticationService {
             email: cleanedEmail,
             userRole: 'admin'
         })
+            .select('+twoFactorSecretEncrypted')
             .populate('profileImage')
             .populate('adminRoleId');
 
@@ -297,6 +298,40 @@ export class AuthenticationService {
             }
         }
 
+        if (user.twoFactorEnabled) {
+            const suppliedCode = (options?.totpCode || '').trim();
+            if (!suppliedCode) {
+                throw new Error('2FA_REQUIRED: Google Authenticator 6-digit code is required');
+            }
+            let validTotp = false;
+            try {
+                if (user.twoFactorSecretEncrypted) {
+                    const secret = decryptTotpSecret(user.twoFactorSecretEncrypted);
+                    validTotp = verifyTotpCode(secret, suppliedCode, 1);
+                }
+            } catch {
+                validTotp = false;
+            }
+            if (!validTotp) {
+                const attempts = (user.failedLoginAttempts || 0) + 1;
+                user.failedLoginAttempts = attempts;
+                if (attempts >= 5) {
+                    user.loginLockedUntil = addMinutes(new Date(), 15);
+                }
+                await user.save();
+                await this.recordAdminAudit({
+                    action: 'admin_login_2fa',
+                    actorId: user._id.toString(),
+                    actorEmail: cleanedEmail,
+                    status: 'failure',
+                    ip: options?.ip,
+                    userAgent: options?.userAgent,
+                    details: { reason: 'invalid_totp', attempts },
+                });
+                throw new Error('Invalid Google Authenticator 2FA code');
+            }
+        }
+
         const token = this.generateToken(user._id.toString(), user.userRole);
 
         // Persist active token synchronously so previous admin sessions are invalidated immediately
@@ -313,7 +348,7 @@ export class AuthenticationService {
             status: 'success',
             ip: options?.ip,
             userAgent: options?.userAgent,
-            details: { twoFactorUsed: false },
+            details: { twoFactorUsed: Boolean(user.twoFactorEnabled) },
         });
 
         const cleanedUserEmail = (user.email || '').trim().toLowerCase();
@@ -1641,12 +1676,15 @@ export class AuthenticationService {
     async googleAuth(payload: {
         idToken?: string;
         accessToken?: string;
+        serverAuthCode?: string;
         email?: string;
         name?: string;
         googleId?: string;
         photoUrl?: string;
         countryId?: string;
         countryCode?: string;
+        lat?: number;
+        lng?: number;
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
@@ -1668,44 +1706,35 @@ export class AuthenticationService {
         let resolvedName = payload.name;
         let resolvedPhotoUrl = payload.photoUrl;
 
-        // Verify ID token via Google TokenInfo API if provided
-        if (payload.idToken && payload.idToken.trim() !== '') {
+        let idTokenToVerify = payload.idToken?.trim() || '';
+        let accessTokenToVerify = payload.accessToken?.trim() || '';
+
+        const verifyWithIdToken = async (idToken: string): Promise<boolean> => {
+            if (!idToken) return false;
             try {
-                const response = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(payload.idToken)}`, {
-                    timeout: 8000,
-                });
+                const response = await axios.get(
+                    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+                    { timeout: 8000 }
+                );
                 const gData = response.data;
                 if (gData && (gData.sub || gData.user_id)) {
                     resolvedGoogleId = gData.sub || gData.user_id;
                     resolvedEmail = gData.email ? gData.email.toLowerCase().trim() : resolvedEmail;
                     resolvedName = gData.name || gData.given_name || resolvedName;
                     resolvedPhotoUrl = gData.picture || resolvedPhotoUrl;
+                    return true;
                 }
             } catch (err: any) {
                 AppLogger.warn(`Google tokeninfo verification failed: ${err?.response?.data?.error_description || err?.message}`);
-                // Fall back to accessToken if available
-                if (payload.accessToken) {
-                    try {
-                        const userinfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
-                            headers: { Authorization: `Bearer ${payload.accessToken}` },
-                            timeout: 8000,
-                        });
-                        const uData = userinfoRes.data;
-                        if (uData && uData.sub) {
-                            resolvedGoogleId = uData.sub;
-                            resolvedEmail = uData.email ? uData.email.toLowerCase().trim() : resolvedEmail;
-                            resolvedName = uData.name || resolvedName;
-                            resolvedPhotoUrl = uData.picture || resolvedPhotoUrl;
-                        }
-                    } catch (e: any) {
-                        AppLogger.warn(`Google userinfo fallback failed: ${e?.message}`);
-                    }
-                }
             }
-        } else if (payload.accessToken && payload.accessToken.trim() !== '') {
+            return false;
+        };
+
+        const verifyWithAccessToken = async (accessToken: string): Promise<boolean> => {
+            if (!accessToken) return false;
             try {
                 const userinfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
-                    headers: { Authorization: `Bearer ${payload.accessToken}` },
+                    headers: { Authorization: `Bearer ${accessToken}` },
                     timeout: 8000,
                 });
                 const uData = userinfoRes.data;
@@ -1714,10 +1743,59 @@ export class AuthenticationService {
                     resolvedEmail = uData.email ? uData.email.toLowerCase().trim() : resolvedEmail;
                     resolvedName = uData.name || resolvedName;
                     resolvedPhotoUrl = uData.picture || resolvedPhotoUrl;
+                    return true;
                 }
             } catch (e: any) {
-                AppLogger.warn(`Google userinfo via accessToken failed: ${e?.message}`);
+                AppLogger.warn(`Google userinfo verification failed: ${e?.message}`);
             }
+            return false;
+        };
+
+        let verified = await verifyWithIdToken(idTokenToVerify);
+
+        // Exchange native SDK serverAuthCode with Client Secret if provided & not yet verified
+        if (!verified && payload.serverAuthCode && payload.serverAuthCode.trim() !== '') {
+            const clientId = (
+                settings.google_client_id ||
+                config.google.clientId ||
+                '44206032482-lg0n8nouesd1qhdq25i8bvigd12q9dai.apps.googleusercontent.com'
+            ).toString().trim();
+            const clientSecret = (
+                settings.google_client_secret ||
+                process.env.GOOGLE_CLIENT_SECRET ||
+                ''
+            ).toString().trim();
+
+            if (clientId && clientSecret) {
+                try {
+                    const tokenParams = new URLSearchParams({
+                        code: payload.serverAuthCode.trim(),
+                        client_id: clientId,
+                        client_secret: clientSecret,
+                        redirect_uri: '',
+                        grant_type: 'authorization_code',
+                    });
+                    const tokenRes = await axios.post(
+                        'https://oauth2.googleapis.com/token',
+                        tokenParams.toString(),
+                        {
+                            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                            timeout: 10000,
+                        }
+                    );
+                    const exchangedId = (tokenRes.data?.id_token || '').toString().trim();
+                    const exchangedAccess = (tokenRes.data?.access_token || '').toString().trim();
+                    if (exchangedId) idTokenToVerify = exchangedId;
+                    if (exchangedAccess) accessTokenToVerify = exchangedAccess;
+                    verified = await verifyWithIdToken(idTokenToVerify);
+                } catch (err: any) {
+                    AppLogger.warn(`Google serverAuthCode exchange failed: ${err?.response?.data?.error_description || err?.message}`);
+                }
+            }
+        }
+
+        if (!verified) {
+            await verifyWithAccessToken(accessTokenToVerify);
         }
 
         if (!resolvedGoogleId && !resolvedEmail) {
@@ -1770,6 +1848,8 @@ export class AuthenticationService {
                     countryCode: payload.countryCode,
                     extension: payload.extension,
                     ipCountry: payload.ipCountry,
+                    lat: payload.lat,
+                    lng: payload.lng,
                 });
                 if (resolvedCountry?.countryId) {
                     user.countryId = resolvedCountry.countryId;
@@ -1808,6 +1888,8 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                lat: payload.lat,
+                lng: payload.lng,
             });
 
             let referrerObjId: mongoose.Types.ObjectId | undefined = undefined;
@@ -1915,6 +1997,8 @@ export class AuthenticationService {
         photoUrl?: string;
         countryId?: string;
         countryCode?: string;
+        lat?: number;
+        lng?: number;
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
@@ -2025,6 +2109,8 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                lat: payload.lat,
+                lng: payload.lng,
             });
 
             let referrerObjId: mongoose.Types.ObjectId | undefined = undefined;
@@ -2133,6 +2219,8 @@ export class AuthenticationService {
         photoUrl?: string;
         countryId?: string;
         countryCode?: string;
+        lat?: number;
+        lng?: number;
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
@@ -2220,6 +2308,8 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                lat: payload.lat,
+                lng: payload.lng,
             });
 
             let referrerObjId: mongoose.Types.ObjectId | undefined = undefined;

@@ -140,14 +140,26 @@ export class PayoutRequestService {
     let feeInUsd = 0;
 
     if (method.feeType === 'fixed') {
-      feeInUsd = Number(method.feeValue || 0);
+      feeInUsd = Math.min(usdGross, Math.max(0, Number(method.feeValue || 0)));
       feeAmount = currency === 'USD' ? feeInUsd : Number((feeInUsd * rate).toFixed(2));
       feeAmount = Math.min(grossAmount, feeAmount);
       feePercent = grossAmount > 0 ? Number(((feeAmount / grossAmount) * 100).toFixed(2)) : 0;
+    } else if (method.feeType === 'both') {
+      const pct = Math.max(0, Number(method.feePercent || 0));
+      const fixedUsd = Math.max(0, Number(method.feeValue || 0));
+      const pctFeeUsd = (usdGross * pct) / 100;
+      const pctFeeLocal = (grossAmount * pct) / 100;
+      const fixedLocal = currency === 'USD' ? fixedUsd : fixedUsd * rate;
+      feeInUsd = Math.min(usdGross, Number((pctFeeUsd + fixedUsd).toFixed(2)));
+      feeAmount = Math.min(grossAmount, Number((pctFeeLocal + fixedLocal).toFixed(2)));
+      feePercent = pct;
     } else {
-      feePercent = Number(method.feeValue !== undefined ? method.feeValue : (method.feePercent || 0));
-      feeAmount = Number(((grossAmount * feePercent) / 100).toFixed(2));
-      feeInUsd = Number(((usdGross * feePercent) / 100).toFixed(2));
+      feePercent = Math.max(
+        0,
+        Number(method.feePercent && method.feePercent > 0 ? method.feePercent : (method.feeValue || 0))
+      );
+      feeAmount = Math.min(grossAmount, Number(((grossAmount * feePercent) / 100).toFixed(2)));
+      feeInUsd = Math.min(usdGross, Number(((usdGross * feePercent) / 100).toFixed(2)));
     }
 
     const netAmount = Number(Math.max(0, grossAmount - feeAmount).toFixed(2));

@@ -364,18 +364,23 @@ export default (router: Router) => {
         validate(googleLoginSchema, 'body'),
         async (req: Request, res: Response) => {
             try {
-                const { idToken, accessToken, email, name, googleId, photoUrl, countryId, countryCode, referredBy, extension } = req.body;
+                const { idToken, accessToken, serverAuthCode, email, name, googleId, photoUrl, countryId, countryCode, lat, lng, referredBy, extension } = req.body;
                 const { deviceId, deviceModel } = getDeviceSignals(req);
                 const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
+                const parsedLat = lat != null ? Number(lat) : (req.body.location?.lat != null ? Number(req.body.location.lat) : undefined);
+                const parsedLng = lng != null ? Number(lng) : (req.body.location?.lng != null ? Number(req.body.location.lng) : undefined);
                 const result = await authService.googleAuth({
                     idToken,
                     accessToken,
+                    serverAuthCode,
                     email,
                     name,
                     googleId,
                     photoUrl,
                     countryId,
                     countryCode,
+                    lat: Number.isFinite(parsedLat) ? parsedLat : undefined,
+                    lng: Number.isFinite(parsedLng) ? parsedLng : undefined,
                     referredBy,
                     extension,
                     ipCountry,
@@ -487,6 +492,7 @@ export default (router: Router) => {
             const provider = (req.body.provider || req.body.loginType || '').toString().toLowerCase().trim();
             const idToken = req.body.idToken || (provider === 'google' ? req.body.token : undefined);
             const accessToken = req.body.accessToken || (provider !== 'google' ? req.body.token : undefined) || (provider === 'google' ? req.body.token : undefined);
+            const serverAuthCode = req.body.serverAuthCode;
             const email = req.body.email;
             const name = req.body.name;
             const socialId = req.body.socialId || req.body.googleId || req.body.facebookId || req.body.appleId;
@@ -499,15 +505,20 @@ export default (router: Router) => {
             const { deviceId, deviceModel } = getDeviceSignals(req);
 
             if (provider === 'google') {
+                const parsedLat = req.body.lat != null ? Number(req.body.lat) : (req.body.location?.lat != null ? Number(req.body.location.lat) : undefined);
+                const parsedLng = req.body.lng != null ? Number(req.body.lng) : (req.body.location?.lng != null ? Number(req.body.location.lng) : undefined);
                 const result = await authService.googleAuth({
                     idToken,
                     accessToken,
+                    serverAuthCode,
                     email,
                     name,
                     googleId: socialId,
                     photoUrl,
                     countryId,
                     countryCode,
+                    lat: Number.isFinite(parsedLat) ? parsedLat : undefined,
+                    lng: Number.isFinite(parsedLng) ? parsedLng : undefined,
                     referredBy,
                     extension,
                     ipCountry,

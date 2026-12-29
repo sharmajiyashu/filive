@@ -17,7 +17,7 @@ export interface IPayoutMethod extends Document {
   minAmount?: number;
   maxAmount?: number;
   instructions?: string;
-  feeType: 'percentage' | 'fixed';
+  feeType: 'percentage' | 'fixed' | 'both';
   feeValue: number;
   feePercent: number;
   isActive: boolean;
@@ -46,7 +46,7 @@ const PayoutMethodSchema: Schema = new Schema(
     minAmount: { type: Number, default: 0 },
     maxAmount: { type: Number, default: 100000 },
     instructions: { type: String, default: '' },
-    feeType: { type: String, enum: ['percentage', 'fixed'], default: 'percentage' },
+    feeType: { type: String, enum: ['percentage', 'fixed', 'both'], default: 'percentage' },
     feeValue: { type: Number, default: 0 },
     feePercent: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },

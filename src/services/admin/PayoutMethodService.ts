@@ -5,6 +5,33 @@ import AppLogger from '../../api/loaders/logger';
 
 @Service()
 export class PayoutMethodService {
+  private normalizeFeeConfig(
+    data: { feeType?: string; feeValue?: any; feePercent?: any },
+    fallbackFeeType: 'percentage' | 'fixed' | 'both' = 'percentage'
+  ) {
+    const rawType = (data.feeType ?? fallbackFeeType).toString().toLowerCase();
+    const feeType: 'percentage' | 'fixed' | 'both' =
+      rawType === 'fixed' ? 'fixed' : rawType === 'both' ? 'both' : 'percentage';
+
+    const rawVal = data.feeValue !== undefined ? Number(data.feeValue) : undefined;
+    const rawPct = data.feePercent !== undefined ? Number(data.feePercent) : undefined;
+
+    if (feeType === 'fixed') {
+      const fixedVal = Math.max(0, Number.isFinite(rawVal) ? rawVal! : 0);
+      return { feeType, feeValue: fixedVal, feePercent: 0 };
+    }
+    if (feeType === 'both') {
+      const fixedVal = Math.max(0, Number.isFinite(rawVal) ? rawVal! : 0);
+      const pctVal = Math.max(0, Number.isFinite(rawPct) ? rawPct! : 0);
+      return { feeType, feeValue: fixedVal, feePercent: pctVal };
+    }
+    const pctVal = Math.max(
+      0,
+      Number.isFinite(rawPct) ? rawPct! : (Number.isFinite(rawVal) ? rawVal! : 0)
+    );
+    return { feeType, feeValue: pctVal, feePercent: pctVal };
+  }
+
   /**
    * Create a new Payout Method (Admin)
    */
@@ -16,7 +43,7 @@ export class PayoutMethodService {
     minAmount?: number;
     maxAmount?: number;
     instructions?: string;
-    feeType?: 'percentage' | 'fixed';
+    feeType?: 'percentage' | 'fixed' | 'both';
     feeValue?: number;
     feePercent?: number;
     isActive?: boolean;
@@ -46,9 +73,7 @@ export class PayoutMethodService {
       parsedCountries = parsedCountries.map((c) => c.toUpperCase());
     }
 
-    const feeType = data.feeType === 'fixed' ? 'fixed' : 'percentage';
-    const feeValue = data.feeValue !== undefined ? Number(data.feeValue) : (data.feePercent !== undefined ? Number(data.feePercent) : 0);
-    const feePercent = feeType === 'percentage' ? feeValue : (data.feePercent !== undefined ? Number(data.feePercent) : 0);
+    const { feeType, feeValue, feePercent } = this.normalizeFeeConfig(data, 'percentage');
 
     const payload: any = {
       name: data.name,
@@ -93,19 +118,17 @@ export class PayoutMethodService {
       data.countries = data.countries.map((c: string) => c.toUpperCase());
     }
 
-    if (data.feeType !== undefined) {
-      data.feeType = data.feeType === 'fixed' ? 'fixed' : 'percentage';
-    }
-    if (data.feeValue !== undefined) {
-      data.feeValue = Number(data.feeValue);
-      if (data.feeType === 'percentage' || (!data.feeType && data.feePercent === undefined)) {
-        data.feePercent = data.feeValue;
-      }
-    } else if (data.feePercent !== undefined) {
-      data.feePercent = Number(data.feePercent);
-      if (data.feeValue === undefined) {
-        data.feeValue = data.feePercent;
-      }
+    if (data.feeType !== undefined || data.feeValue !== undefined || data.feePercent !== undefined) {
+      const existing = await PayoutMethod.findById(id).select('feeType feeValue feePercent').lean();
+      const merged = {
+        feeType: data.feeType ?? existing?.feeType ?? 'percentage',
+        feeValue: data.feeValue !== undefined ? data.feeValue : existing?.feeValue,
+        feePercent: data.feePercent !== undefined ? data.feePercent : existing?.feePercent,
+      };
+      const normalized = this.normalizeFeeConfig(merged, (existing?.feeType as any) || 'percentage');
+      data.feeType = normalized.feeType;
+      data.feeValue = normalized.feeValue;
+      data.feePercent = normalized.feePercent;
     }
 
     if (data.media && mongoose.Types.ObjectId.isValid(data.media)) {

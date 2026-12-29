@@ -198,11 +198,45 @@ export async function resolveIpCountryFromRequest(req: {
   }
 }
 
+const GPS_COUNTRY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const gpsCountryCache = new Map<string, { code: string | null; expiresAt: number }>();
+
+export async function reverseGeocodeCountryIso(lat?: number | null, lng?: number | null): Promise<string | null> {
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return null;
+  }
+  if (lat === 0 && lng === 0) return null;
+
+  const cacheKey = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = gpsCountryCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.code;
+  }
+
+  try {
+    const res = await axios.get(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lng)}&localityLanguage=en`,
+      { timeout: 1500 }
+    );
+    const rawCode = typeof res.data?.countryCode === 'string' ? res.data.countryCode.trim().toUpperCase() : '';
+    const code = /^[A-Z]{2}$/.test(rawCode) && rawCode !== 'XX' ? rawCode : null;
+    if (gpsCountryCache.size > 2000) {
+      gpsCountryCache.clear();
+    }
+    gpsCountryCache.set(cacheKey, { code, expiresAt: Date.now() + GPS_COUNTRY_CACHE_TTL_MS });
+    return code;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveCountryFromSignals(signals: {
   countryId?: string | null;
   countryCode?: string | null;
   extension?: string | null;
   ipCountry?: string | null;
+  lat?: number | null;
+  lng?: number | null;
 }): Promise<{ countryId?: mongoose.Types.ObjectId; country?: string } | null> {
   if (signals.countryId && mongoose.Types.ObjectId.isValid(signals.countryId)) {
     const byId = await Country.findById(signals.countryId);
@@ -211,8 +245,11 @@ export async function resolveCountryFromSignals(signals: {
     }
   }
 
+  const gpsCountry = await reverseGeocodeCountryIso(signals.lat, signals.lng);
+
   const codes = [
     signals.countryCode,
+    gpsCountry,
     isoFromDialCode(signals.extension),
     signals.ipCountry,
   ]

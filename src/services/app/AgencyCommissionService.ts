@@ -126,6 +126,7 @@ export class AgencyCommissionService {
         if (weekEarnings > (highest.maxEarnings ?? highest.minEarnings)) {
           return highest.percentage;
         }
+        return 0;
       }
     }
 

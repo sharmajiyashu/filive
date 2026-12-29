@@ -7,6 +7,7 @@ import Country from '../../models/Country';
 import User from '../../models/User';
 import { UserService } from './UserService';
 import { AdminAgencyCommissionService } from './AgencyCommissionService';
+import { AgencyCommissionService } from '../app/AgencyCommissionService';
 import { FirebasePushService } from '../common/FirebasePushService';
 
 @Service()
@@ -14,6 +15,7 @@ export class AgencyService {
   constructor(
     @Inject() private userService: UserService,
     @Inject() private commissionService: AdminAgencyCommissionService,
+    @Inject() private appCommissionService: AgencyCommissionService,
     @Inject() private firebasePushService: FirebasePushService,
   ) { }
 
@@ -32,6 +34,52 @@ export class AgencyService {
       .populate('creatorId', 'name email profileImage userId mobile coins beans')
       .populate('bdId', 'name email profileImage userId mobile')
       .populate('logo');
+  }
+
+  private async enrichAgencyWithPerformance(
+    agency: any,
+    counts: { total: number; pending: number; active: number; suspended: number }
+  ) {
+    const plain = agency.toObject ? agency.toObject() : agency;
+
+    const cycleStart = plain.currentCycleStart || this.appCommissionService.getCycleStart();
+    const cycleEnd = plain.currentCycleStart
+      ? this.appCommissionService.getCycleEnd(plain.currentCycleStart)
+      : this.appCommissionService.getCycleEnd();
+
+    let liveEligibleBeans = plain.thisWeekHostEarnings || 0;
+    try {
+      const weeklyEarning = await this.appCommissionService.calculateAgencyWeeklyEarnings(
+        plain._id.toString(),
+        cycleStart,
+        cycleEnd
+      );
+      liveEligibleBeans = Math.max(liveEligibleBeans, weeklyEarning.totalEligibleBeans);
+    } catch (_) {}
+
+    const slabProgress = await this.appCommissionService.getSlabProgress(liveEligibleBeans, plain);
+    const resolvedRate = slabProgress.currentCommissionRate;
+    const estimatedCommission =
+      resolvedRate > 0 ? Math.round(((liveEligibleBeans * resolvedRate) / 100) * 100) / 100 : 0;
+
+    const lifetimeEarnings = plain.totalEarnings || 0;
+    const netEarnings = Math.max(0, lifetimeEarnings - (plain.pendingCommission || 0));
+
+    return {
+      ...plain,
+      commissionRate: resolvedRate,
+      baseCommissionRate: plain.commissionRate ?? 0,
+      useAgencyCommissionRate: Boolean(plain.useAgencyCommissionRate),
+      currentSlabName: slabProgress.currentSlabName,
+      slabProgress,
+      estimatedCommission,
+      hostCount: counts.total,
+      hostCounts: counts,
+      hostEarnings: liveEligibleBeans,
+      thisWeekHostEarnings: liveEligibleBeans,
+      lifetimeEarnings,
+      netEarnings,
+    };
   }
 
   public async getStats() {
@@ -120,32 +168,23 @@ export class AgencyService {
 
     const hostCountMap = new Map(hostCounts.map((h) => [h._id.toString(), h]));
 
-    const enriched = agencies.map((agency: any) => {
-      const plain = agency.toObject ? agency.toObject() : agency;
-      const counts = hostCountMap.get(plain._id.toString()) || {
-        total: 0,
-        pending: 0,
-        active: 0,
-        suspended: 0,
-      };
-      const hostEarnings = plain.thisWeekHostEarnings || 0;
-      const lifetimeEarnings = plain.totalEarnings || 0;
-      const netEarnings = Math.max(0, lifetimeEarnings - (plain.pendingCommission || 0));
-
-      return {
-        ...plain,
-        hostCount: counts.total,
-        hostCounts: {
+    const enriched = await Promise.all(
+      agencies.map((agency: any) => {
+        const plainId = (agency._id || agency.id).toString();
+        const counts = hostCountMap.get(plainId) || {
+          total: 0,
+          pending: 0,
+          active: 0,
+          suspended: 0,
+        };
+        return this.enrichAgencyWithPerformance(agency, {
           total: counts.total,
           pending: counts.pending,
           active: counts.active,
           suspended: counts.suspended,
-        },
-        hostEarnings,
-        lifetimeEarnings,
-        netEarnings,
-      };
-    });
+        });
+      })
+    );
 
     return {
       agencies: enriched,
@@ -179,21 +218,12 @@ export class AgencyService {
     ]);
 
     const counts = hostCounts[0] || { total: 0, pending: 0, active: 0, suspended: 0 };
-    const plain = agency.toObject ? agency.toObject() : agency;
-
-    return {
-      ...plain,
-      hostCount: counts.total,
-      hostCounts: {
-        total: counts.total,
-        pending: counts.pending,
-        active: counts.active,
-        suspended: counts.suspended,
-      },
-      hostEarnings: plain.thisWeekHostEarnings || 0,
-      lifetimeEarnings: plain.totalEarnings || 0,
-      netEarnings: Math.max(0, (plain.totalEarnings || 0) - (plain.pendingCommission || 0)),
-    };
+    return this.enrichAgencyWithPerformance(agency, {
+      total: counts.total,
+      pending: counts.pending,
+      active: counts.active,
+      suspended: counts.suspended,
+    });
   }
 
   public async createAgency(data: {
@@ -203,6 +233,7 @@ export class AgencyService {
     email?: string;
     mobile: string;
     commissionRate?: number;
+    useAgencyCommissionRate?: boolean;
     countryId: string;
     description?: string;
     logoId?: string;
@@ -233,6 +264,7 @@ export class AgencyService {
       }
     }
 
+    const useCustomRate = data.useAgencyCommissionRate === true;
     const commissionRate = Number(data.commissionRate ?? 0);
     if (Number.isNaN(commissionRate) || commissionRate < 0) {
       throw new Error('Commission rate must be at least 0%');
@@ -251,7 +283,7 @@ export class AgencyService {
       logo: data.logoId || undefined,
       agencyCode,
       commissionRate,
-      useAgencyCommissionRate: true,
+      useAgencyCommissionRate: useCustomRate,
       status: 'approved',
       isVerified: true,
     });
@@ -280,6 +312,7 @@ export class AgencyService {
       email?: string;
       mobile?: string;
       commissionRate?: number;
+      useAgencyCommissionRate?: boolean;
       countryId?: string;
       description?: string;
       logoId?: string;
@@ -299,13 +332,19 @@ export class AgencyService {
       agency.countryId = new mongoose.Types.ObjectId(data.countryId);
     }
 
+    if (data.useAgencyCommissionRate != null) {
+      agency.useAgencyCommissionRate = Boolean(data.useAgencyCommissionRate);
+    }
+
     if (data.commissionRate != null) {
       const commissionRate = Number(data.commissionRate);
       if (Number.isNaN(commissionRate) || commissionRate < 0) {
         throw new Error('Commission rate must be at least 0%');
       }
       agency.commissionRate = commissionRate;
-      agency.useAgencyCommissionRate = true;
+      if (data.useAgencyCommissionRate == null) {
+        agency.useAgencyCommissionRate = true;
+      }
     }
 
     if (data.logoId) {

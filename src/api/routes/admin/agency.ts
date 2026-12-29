@@ -78,6 +78,10 @@ export default (router: Router) => {
         email: req.body.email,
         mobile: req.body.mobile,
         commissionRate: req.body.commissionRate != null ? Number(req.body.commissionRate) : undefined,
+        useAgencyCommissionRate:
+          req.body.useAgencyCommissionRate != null
+            ? req.body.useAgencyCommissionRate === 'true' || req.body.useAgencyCommissionRate === true
+            : undefined,
         countryId: req.body.countryId,
         description: req.body.description,
         logoId,
@@ -129,6 +133,10 @@ export default (router: Router) => {
         email: req.body.email,
         mobile: req.body.mobile,
         commissionRate: req.body.commissionRate != null ? Number(req.body.commissionRate) : undefined,
+        useAgencyCommissionRate:
+          req.body.useAgencyCommissionRate != null
+            ? req.body.useAgencyCommissionRate === 'true' || req.body.useAgencyCommissionRate === true
+            : undefined,
         countryId: req.body.countryId,
         description: req.body.description,
         logoId,

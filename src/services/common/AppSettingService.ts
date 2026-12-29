@@ -40,6 +40,7 @@ export class AppSettingService {
     agent_ranking_enabled: true,
     activity_center_enabled: true,
     agency_invite_enabled: true,
+    home_live_tab_enabled: true,
     e_day_min_hours: 1,
     call_platform_fee_percent: 10,
     gift_commission_percent: 20,
