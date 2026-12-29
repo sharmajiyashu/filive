@@ -1558,7 +1558,16 @@ export class UserService {
         { $group: { _id: null, total: { $sum: '$coinSellerCoins' } } }
       ]),
       CoinHistory.aggregate([
-        { $match: { type: 'transfer', amount: { $lt: 0 } } },
+        {
+          $match: {
+            type: 'transfer',
+            amount: { $lt: 0 },
+            status: { $nin: NON_COMPLETED_COIN_STATUSES },
+            wallet: { $nin: ['coins', 'beans'] },
+            transferTarget: { $ne: 'self' },
+            paymentGateway: { $ne: 'Admin' },
+          },
+        },
         { $group: { _id: null, total: { $sum: { $abs: '$amount' } } } }
       ]),
     ]);
@@ -1602,7 +1611,8 @@ export class UserService {
           spentCoins,
           totalDeals: dealsCount || 0,
           totalBuyers: uniqueBuyers.length || 0,
-          coinBalance: trader.coinSellerCoins || trader.coins || 0,
+          coinSellerCoins: trader.coinSellerCoins ?? 0,
+          coinBalance: trader.coinSellerCoins ?? 0,
           securityDeposit: trader.securityDeposit || 0,
         };
       })

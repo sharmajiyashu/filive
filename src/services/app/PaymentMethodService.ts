@@ -297,13 +297,17 @@ export class PaymentMethodService {
           ? method.maxAmount
           : null;
 
-      // Min Rich Level and gateway discount apply ONLY on the app (not on the website)
+      // Min Rich Level applies on app; gateway discount applies ONLY on mobile app user recharge (not seller or website)
       const minRichLevel =
         !isWeb && typeof method.minRichLevel === 'number' && method.minRichLevel > 0
           ? method.minRichLevel
           : null;
       const discountPercent =
-        !isWeb && !isStoreIap && typeof method.discountPercent === 'number' && method.discountPercent > 0
+        !isWeb &&
+        audience === 'user' &&
+        !isStoreIap &&
+        typeof method.discountPercent === 'number' &&
+        method.discountPercent > 0
           ? Math.min(50, method.discountPercent)
           : 0;
 

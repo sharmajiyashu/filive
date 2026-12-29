@@ -654,7 +654,7 @@ export class CoinService {
     let discountPercent = 0;
     if (
       platform !== 'web' &&
-      audience !== 'website' &&
+      audience === 'user' &&
       gateway !== 'googleplay' &&
       gateway !== 'applepay'
     ) {
