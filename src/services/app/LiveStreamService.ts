@@ -14,6 +14,8 @@ import { LevelService } from './LevelService';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { ACTIVE_STORE_POPULATE, formatUserActiveStoreItems } from '../../utils/activeStorePopulate';
 import { PartyRoomRankingService } from './PartyRoomRankingService';
+import { findOnlineFirstPaginated, partitionOnlineFirst } from '../../utils/onlineOrdering';
+import { hasUserSocket } from '../../utils/roomPresence';
 
 const HOST_SAFE_SELECT = '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins';
 
@@ -2295,23 +2297,45 @@ export class LiveStreamService {
     }
 
     AppLogger.info(`[LiveStreamService: getActiveLiveStreams] Querying active streams with query=${JSON.stringify(query)}...`);
-    const streams = await Room.find(query)
-      .populate({
-        path: 'hostId',
-        select: '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins',
-        populate: [
-          { path: 'profileImage' },
-          { path: 'countryId' },
-          ...ACTIVE_STORE_POPULATE
-        ]
-      })
-      .populate(this.seatPopulate())
-      .populate('roomPhoto')
-      .sort({ status: -1, viewerCount: -1, createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit);
+    const ioForSort = this.getSocketIo();
+    const buildStreamQuery = (q: any) =>
+      q
+        .populate({
+          path: 'hostId',
+          select: '-password -fcmTokens -otp -mobile -email -whatsapp -hostVerificationCode -coinSellerCoins',
+          populate: [
+            { path: 'profileImage' },
+            { path: 'countryId' },
+            ...ACTIVE_STORE_POPULATE
+          ]
+        })
+        .populate(this.seatPopulate())
+        .populate('roomPhoto');
 
-    const total = await Room.countDocuments(query);
+    let streams: any[];
+    let total: number;
+    if (roomType === 'livestream' && !filters?.isMine) {
+      const paginated = await findOnlineFirstPaginated<any>({
+        model: Room,
+        baseQuery: query,
+        userIdField: 'hostId',
+        sortOptions: { status: -1, viewerCount: -1, createdAt: -1 },
+        page,
+        limit,
+        buildQuery: buildStreamQuery,
+        ioInstance: ioForSort,
+      });
+      streams = paginated.docs;
+      total = paginated.total;
+    } else {
+      streams = await buildStreamQuery(
+        Room.find(query)
+          .sort({ status: -1, viewerCount: -1, createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+      );
+      total = await Room.countDocuments(query);
+    }
     AppLogger.info(`[LiveStreamService: getActiveLiveStreams] Successfully retrieved. Found=${streams.length}, Total=${total}`);
 
     let mappedStreams = (
@@ -2352,6 +2376,12 @@ export class LiveStreamService {
         if (a.status === 'live' && b.status !== 'live') return -1;
         if (a.status !== 'live' && b.status === 'live') return 1;
         return (b.viewerCount || 0) - (a.viewerCount || 0);
+      });
+    } else if (roomType === 'livestream') {
+      mappedStreams = partitionOnlineFirst(mappedStreams, (s: any) => {
+        const hObj = s.hostId;
+        const hId = hObj && (hObj._id ? hObj._id.toString() : hObj.toString());
+        return Boolean((hId && hasUserSocket(hId, ioForSort)) || hObj?.isOnline === true);
       });
     }
 

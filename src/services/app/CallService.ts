@@ -13,6 +13,7 @@ import { LevelService } from './LevelService';
 import { assertUsersNotBlocked } from '../../utils/blockCheck';
 import { resolveCountryUserFilter } from '../../utils/countryFilter';
 import { attachUserCountryAndAge, resolveCountryObject, ageFromDob } from '../../utils/userLookup';
+import { findOnlineFirstPaginated, partitionOnlineFirst } from '../../utils/onlineOrdering';
 
 @Service()
 export class CallService {
@@ -988,16 +989,19 @@ export class CallService {
     const ninIds = [...excludedUserIds, new mongoose.Types.ObjectId(currentUserId)];
     query._id = { $nin: ninIds };
 
-    const total = await User.countDocuments(query);
-    const skip = (page - 1) * limit;
-
-    const hosts = await User.find(query)
-      .select('userId name profileImage email bio isPremium gender country countryId nationality enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt')
-      .populate('profileImage')
-      .populate('countryId')
-      .sort({ lastLoginAt: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit);
+    const { docs: hosts, total } = await findOnlineFirstPaginated<any>({
+      model: User,
+      baseQuery: query,
+      userIdField: '_id',
+      sortOptions: { lastLoginAt: -1, createdAt: -1 },
+      page,
+      limit,
+      buildQuery: (q) =>
+        q
+          .select('userId name profileImage email bio isPremium gender country countryId nationality enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt')
+          .populate('profileImage')
+          .populate('countryId'),
+    });
 
     const hostObjectIds = hosts.map((h: any) => h._id);
 
@@ -1072,17 +1076,12 @@ export class CallService {
       });
     }));
 
-    formattedHosts.sort((a, b) => {
-      if (a.status === 'busy' && b.status !== 'busy') return 1;
-      if (b.status === 'busy' && a.status !== 'busy') return -1;
-      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-      return 0;
-    });
+    const orderedHosts = partitionOnlineFirst(formattedHosts, (h: any) => Boolean(h.isOnline));
 
     return {
-      data: formattedHosts,
-      hosts: formattedHosts,
-      users: formattedHosts,
+      data: orderedHosts,
+      hosts: orderedHosts,
+      users: orderedHosts,
       pagination: {
         page,
         limit,

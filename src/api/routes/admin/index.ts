@@ -43,6 +43,7 @@ import role from './role';
 import adminUser from './adminUser';
 import coinsellerRanking from './coinsellerRanking';
 import economyReset from './economyReset';
+import dailyRewards from './dailyRewards';
 
 export default (router: Router): Router => {
   auth(router);
@@ -89,5 +90,6 @@ export default (router: Router): Router => {
   adminUser(router);
   coinsellerRanking(router);
   economyReset(router);
+  dailyRewards(router);
   return router;
 };

@@ -8,6 +8,7 @@ import Career from '../../../models/Career';
 import Hobby from '../../../models/Hobby';
 import GiftType from '../../../models/GiftType';
 import { ResponseWrapper } from '../../responseWrapper';
+import { istYmd } from '../../../utils/istTime';
 
 export default (router: Router) => {
   const settingsRouter = Router();
@@ -89,6 +90,11 @@ export default (router: Router) => {
       } else {
         settingsMap.recharge_service_min_level = Number(settingsMap.recharge_service_min_level);
       }
+
+      settingsMap.daily_rewards_today_date = istYmd();
+      settingsMap.daily_rewards_milestones = appSettingService.normalizeDailyRewardMilestones(
+        settingsMap.daily_rewards_milestones
+      );
 
       const result = {
         settings: settingsMap,

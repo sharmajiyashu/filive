@@ -330,6 +330,14 @@ export const allAdminPermissions: PermissionModule[] = [
     },
   },
   {
+    moduleName: 'Daily Rewards',
+    enabled: true,
+    features: {
+      'dailyRewards:view': { enabled: true, description: 'View Daily Rewards configuration, participants, and coins distributed' },
+      'dailyRewards:manage': { enabled: true, description: 'Edit Daily Rewards status, milestones, coin amounts, missed-call limit, and dates' },
+    },
+  },
+  {
     moduleName: 'App Settings & Gateways',
     enabled: true,
     features: {

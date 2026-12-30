@@ -79,6 +79,7 @@ export class LevelService {
       'transfer',
       'beans_to_coins',
       'referral_reward',
+      'daily_reward',
       'exchange',
     ];
 

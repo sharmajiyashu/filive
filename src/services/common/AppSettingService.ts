@@ -41,6 +41,18 @@ export class AppSettingService {
     activity_center_enabled: true,
     agency_invite_enabled: true,
     home_live_tab_enabled: true,
+    daily_rewards_enabled: true,
+    daily_rewards_start_date: '',
+    daily_rewards_end_date: '',
+    daily_rewards_missed_call_limit: 3,
+    daily_rewards_require_face_verification: true,
+    daily_rewards_banner_image_url: '',
+    daily_rewards_milestones: [
+      { id: '2h', label: '2 Hours', hours: 2, femaleCoins: 1000, maleCoins: 500 },
+      { id: '4h', label: '4 Hours', hours: 4, femaleCoins: 2000, maleCoins: 1000 },
+      { id: '6h', label: '6 Hours', hours: 6, femaleCoins: 3000, maleCoins: 1500 },
+      { id: '8h', label: '8 Hours', hours: 8, femaleCoins: 4000, maleCoins: 2000 },
+    ],
     e_day_min_hours: 1,
     call_platform_fee_percent: 10,
     gift_commission_percent: 20,
@@ -266,6 +278,33 @@ export class AppSettingService {
       );
     }
     return this.getSettings();
+  }
+
+  public normalizeDailyRewardMilestones(rawMilestones: any) {
+    const fallback = (this.defaultSettings as any).daily_rewards_milestones;
+    const source = Array.isArray(rawMilestones) && rawMilestones.length > 0 ? rawMilestones : fallback;
+    const seen = new Set<string>();
+    const normalized = source
+      .map((m: any, idx: number) => {
+        const hoursNum = Number(m?.hours ?? m?.targetHours);
+        const hours = Number.isFinite(hoursNum) && hoursNum > 0 ? Math.min(24, Math.round(hoursNum * 100) / 100) : (idx + 1) * 2;
+        const rawId = m?.id ? String(m.id).trim() : `${hours}h`;
+        const id = seen.has(rawId) ? `${rawId}_${idx}` : rawId;
+        seen.add(id);
+        const femaleCoins = Math.max(0, Math.round(Number(m?.femaleCoins ?? m?.femaleRewardCoins ?? 0) || 0));
+        const maleCoins = Math.max(0, Math.round(Number(m?.maleCoins ?? m?.maleRewardCoins ?? 0) || 0));
+        const label = m?.label && String(m.label).trim() ? String(m.label).trim() : `${hours} ${hours === 1 ? 'Hour' : 'Hours'}`;
+        return {
+          id,
+          label,
+          hours,
+          targetSeconds: Math.round(hours * 3600),
+          femaleCoins,
+          maleCoins,
+        };
+      })
+      .sort((a: any, b: any) => a.hours - b.hours);
+    return normalized;
   }
 
   public normalizeCallPriceTiers(rawTiers: any) {

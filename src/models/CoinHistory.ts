@@ -39,6 +39,7 @@ export type CoinHistoryType =
   | 'coins_to_beans'
   | 'agency_commission'
   | 'referral_reward'
+  | 'daily_reward'
   | 'gift_received'
   | 'gift_sent'
   | 'call_income'
@@ -103,6 +104,7 @@ const CoinHistorySchema: Schema = new Schema(
         'coins_to_beans',
         'agency_commission',
         'referral_reward',
+        'daily_reward',
         'gift_received',
         'gift_sent',
         'call_income',

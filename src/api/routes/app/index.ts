@@ -31,6 +31,7 @@ import socialLink from './socialLink';
 import vip from './vip';
 import report from './report';
 import hashtag from './hashtag';
+import dailyRewards from './dailyRewards';
 
 export default (router: Router): Router => {
   profile(router);
@@ -65,6 +66,7 @@ export default (router: Router): Router => {
   vip(router);
   report(router);
   hashtag(router);
+  dailyRewards(router);
   return router;
 };
 

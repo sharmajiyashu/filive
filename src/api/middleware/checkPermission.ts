@@ -72,6 +72,7 @@ const ROUTE_MODULE_PREFIXES: Array<{ prefix: string; moduleName: string }> = [
   { prefix: '/admin-users', moduleName: 'Admin Users & Staff' },
 
   // Settings & Gateways
+  { prefix: '/daily-reward', moduleName: 'Daily Rewards' },
   { prefix: '/app-setting', moduleName: 'App Settings & Gateways' },
   { prefix: '/appsetting', moduleName: 'App Settings & Gateways' },
   { prefix: '/paymentmethod', moduleName: 'App Settings & Gateways' },

@@ -22,6 +22,7 @@ import { withDefaultAlbum } from './profileDefaults';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { resolveCountryUserFilter } from '../../utils/countryFilter';
 import { isHostInRoom, findActivePartyRoomsForUsers, formatPartyRoomSummary } from '../../utils/roomPresence';
+import { findOnlineFirstPaginated, partitionOnlineFirst } from '../../utils/onlineOrdering';
 import { AppSettingService } from '../common/AppSettingService';
 
 @Service()
@@ -119,14 +120,19 @@ export class UserService {
 
     const sortOptions: any = type === 'online' ? { lastLoginAt: -1 } : { createdAt: -1 };
 
-    const total = await User.countDocuments(query);
-    const userDocs = await User.find(query)
-      .select('userId name email mobile profileImage bio location isPremium isVerified videoVerificationStatus gender dob selfIntroduce height nationality country countryId maritalStatus enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute lastLoginAt createdAt referralCode referCode wealthCoins charmCoins coins')
-      .populate('profileImage')
-      .populate('countryId')
-      .sort(sortOptions)
-      .skip((page - 1) * limit)
-      .limit(limit);
+    const { docs: userDocs, total } = await findOnlineFirstPaginated<any>({
+      model: User,
+      baseQuery: query,
+      userIdField: '_id',
+      sortOptions,
+      page,
+      limit,
+      buildQuery: (q) =>
+        q
+          .select('userId name email mobile profileImage bio location isPremium isVerified videoVerificationStatus gender dob selfIntroduce height nationality country countryId maritalStatus enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute lastLoginAt createdAt referralCode referCode wealthCoins charmCoins coins')
+          .populate('profileImage')
+          .populate('countryId'),
+    });
 
     const userObjectIds = userDocs.map((u: any) => u._id);
 
@@ -249,8 +255,10 @@ export class UserService {
       });
     }));
 
+    const orderedUsers = partitionOnlineFirst(formattedUsers, (u: any) => Boolean(u.isOnline));
+
     return {
-      users: formattedUsers,
+      users: orderedUsers,
       pagination: {
         total,
         page,

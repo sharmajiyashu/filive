@@ -12,6 +12,7 @@ import Container from 'typedi';
 import { attachUserCountryAndAge } from '../../utils/userLookup';
 import { resolveCountryUserFilter, isAllCountries } from '../../utils/countryFilter';
 import { isHostInRoom } from '../../utils/roomPresence';
+import { findOnlineFirstPaginated, partitionOnlineFirst } from '../../utils/onlineOrdering';
 import AppLogger from '../../api/loaders/logger';
 
 export interface HostRankingConfig {
@@ -439,15 +440,22 @@ export class HostFeedService {
 
     const skip = (page - 1) * limit;
 
-    // Fetch hosts sorted deterministically matching Popular feed ordering
-    const topHosts = await User.find(queryToExecute)
-      .select('userId name profileImage email bio isPremium gender country countryId countryCode nationality enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt callRankingScore newHostEligibleAt')
-      .populate('profileImage')
-      .populate('countryId')
-      .sort({ callRankingScore: -1, lastLoginAt: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean();
+    // Preserve existing ranking order while strictly prioritizing online hosts before offline hosts
+    const { docs: topHosts, total: onlineOrderedTotal } = await findOnlineFirstPaginated<any>({
+      model: User,
+      baseQuery: queryToExecute,
+      userIdField: '_id',
+      sortOptions: { callRankingScore: -1, lastLoginAt: -1, createdAt: -1 },
+      page,
+      limit,
+      buildQuery: (q) =>
+        q
+          .select('userId name profileImage email bio isPremium gender country countryId countryCode nationality enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt callRankingScore newHostEligibleAt')
+          .populate('profileImage')
+          .populate('countryId')
+          .lean(),
+    });
+    totalMatching = onlineOrderedTotal;
 
     const shuffled = topHosts;
 
@@ -494,10 +502,12 @@ export class HostFeedService {
       })
     );
 
+    const orderedHosts = partitionOnlineFirst(formatted, (h: any) => Boolean(h.isOnline));
+
     return {
-      hosts: formatted,
-      data: formatted,
-      users: formatted,
+      hosts: orderedHosts,
+      data: orderedHosts,
+      users: orderedHosts,
       pagination: {
         page,
         limit,
@@ -554,18 +564,23 @@ export class HostFeedService {
       }
     }
 
-    const total = await User.countDocuments(query);
     const skip = (page - 1) * limit;
 
-    // Multi-factor popularity rank: Call score (40%) + Recency of login (35%) + Level/Profile engagement (25%)
-    const hosts = await User.find(query)
-      .select('userId name profileImage email bio isPremium gender country countryId countryCode enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt callRankingScore beans wealthCoins charmCoins')
-      .populate('profileImage')
-      .populate('countryId')
-      .sort({ callRankingScore: -1, lastLoginAt: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean();
+    // Preserve multi-factor popularity rank while strictly placing online hosts before offline hosts
+    const { docs: hosts, total } = await findOnlineFirstPaginated<any>({
+      model: User,
+      baseQuery: query,
+      userIdField: '_id',
+      sortOptions: { callRankingScore: -1, lastLoginAt: -1, createdAt: -1 },
+      page,
+      limit,
+      buildQuery: (q) =>
+        q
+          .select('userId name profileImage email bio isPremium gender country countryId countryCode enableVoiceCall enableVideoCall voiceCallPrice videoCallPrice audioCallChargePerMinute videoCallChargePerMinute dob lastLoginAt createdAt callRankingScore beans wealthCoins charmCoins')
+          .populate('profileImage')
+          .populate('countryId')
+          .lean(),
+    });
 
     const hostIds = hosts.map((h: any) => h._id);
     const { busySet, liveSet, io } = await this.resolveHostStates(hostIds);
@@ -595,10 +610,12 @@ export class HostFeedService {
       })
     );
 
+    const orderedPopular = partitionOnlineFirst(formatted, (h: any) => Boolean(h.isOnline));
+
     return {
-      users: formatted,
-      hosts: formatted,
-      data: formatted,
+      users: orderedPopular,
+      hosts: orderedPopular,
+      data: orderedPopular,
       pagination: {
         page,
         limit,
