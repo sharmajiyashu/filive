@@ -1124,28 +1124,10 @@ export class AuthenticationService {
         };
     }
 
-    /**
-     * Verifies MSG91 SendOTP Widget access token, finds/creates user, and issues application JWT session token.
-     */
-    async userVerifyMsg91Token(payload: {
-        accessToken: string;
-        extension?: string;
-        mobile?: string;
-        countryId?: string;
-        countryCode?: string;
-        ipCountry?: string;
-        deviceId?: string;
-        deviceModel?: string;
-        referralCode?: string;
-        appType?: 'filive' | 'fivo';
-    }): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
-        const accessToken = (payload.accessToken || '').toString().trim();
-        if (!accessToken) {
+    private async verifyMsg91AccessToken(accessToken: string): Promise<string> {
+        const cleanToken = (accessToken || '').toString().trim();
+        if (!cleanToken) {
             throw new Error('MSG91 access token is required');
-        }
-
-        if (payload.deviceId) {
-            await this.assertDeviceNotBanned(payload.deviceId);
         }
 
         const settings = await this.appSettingService.getSettings();
@@ -1160,7 +1142,7 @@ export class AuthenticationService {
                 'https://control.msg91.com/api/v5/widget/verifyAccessToken',
                 {
                     authkey: msg91AuthKey,
-                    'access-token': accessToken,
+                    'access-token': cleanToken,
                 },
                 {
                     headers: {
@@ -1194,16 +1176,47 @@ export class AuthenticationService {
             throw new Error(err?.response?.data?.message || err?.message || 'Invalid or expired MSG91 OTP token');
         }
 
-        if (!verifiedPhone && payload.mobile) {
-            const extDigits = (payload.extension || '').toString().replace(/\D/g, '');
-            const mobileDigits = payload.mobile.toString().replace(/\D/g, '');
-            if (mobileDigits.length >= 7) {
-                verifiedPhone = `+${extDigits}${mobileDigits}`;
-            }
-        }
-
         if (!verifiedPhone) {
             throw new Error('Verified phone number could not be resolved from MSG91 token');
+        }
+
+        return verifiedPhone;
+    }
+
+    /**
+     * Verifies MSG91 SendOTP Widget access token, finds/creates user, and issues application JWT session token.
+     */
+    async userVerifyMsg91Token(payload: {
+        accessToken: string;
+        extension?: string;
+        mobile?: string;
+        countryId?: string;
+        countryCode?: string;
+        ipCountry?: string;
+        deviceId?: string;
+        deviceModel?: string;
+        referralCode?: string;
+        appType?: 'filive' | 'fivo';
+    }): Promise<{ token: string; user: IUser; isNewUser: boolean; isPendingDeletion?: boolean; deletionDetails?: any }> {
+        if (payload.deviceId) {
+            await this.assertDeviceNotBanned(payload.deviceId);
+        }
+
+        let verifiedPhone = '';
+        try {
+            verifiedPhone = await this.verifyMsg91AccessToken(payload.accessToken);
+        } catch (err: any) {
+            if (payload.mobile && err?.message === 'Verified phone number could not be resolved from MSG91 token') {
+                const extDigits = (payload.extension || '').toString().replace(/\D/g, '');
+                const mobileDigits = payload.mobile.toString().replace(/\D/g, '');
+                if (mobileDigits.length >= 7) {
+                    verifiedPhone = `+${extDigits}${mobileDigits}`;
+                } else {
+                    throw err;
+                }
+            } else {
+                throw err;
+            }
         }
 
         return this.completeVerifiedPhoneLogin(
@@ -1263,51 +1276,163 @@ export class AuthenticationService {
         );
     }
 
-    async userForgotPassword(email: string): Promise<{ otp: string }> {
-        const user = await User.findOne({ email });
-        if (!user) {
-            throw new Error('User with this email does not exist');
+    private async findUserForPasswordReset(input: {
+        email?: string;
+        mobile?: string;
+        extension?: string;
+    }): Promise<IUser> {
+        const cleanEmail = (input.email || '').trim().toLowerCase();
+        const extDigits = (input.extension || '').toString().replace(/\D/g, '');
+        const mobileDigits = (input.mobile || '').toString().replace(/\D/g, '');
+
+        if (!cleanEmail && mobileDigits.length < 7) {
+            throw new Error('Valid phone number or email is required');
         }
 
-        const otp = this.generateOTP();
+        let user: IUser | null = null;
+        if (mobileDigits.length >= 7) {
+            const candidates = Array.from(new Set([
+                ...this.buildMobileCandidates(`${extDigits}${mobileDigits}`),
+                mobileDigits,
+                `+${extDigits}${mobileDigits}`,
+                `${extDigits}${mobileDigits}`,
+            ].filter(Boolean)));
+            user = await User.findOne({
+                userRole: 'user',
+                isPermanentlyDeleted: { $ne: true },
+                mobile: { $in: candidates },
+            });
+        } else {
+            user = await User.findOne({
+                userRole: 'user',
+                isPermanentlyDeleted: { $ne: true },
+                email: cleanEmail,
+            });
+        }
+
+        if (!user) {
+            throw new Error('No account found with this phone number or email');
+        }
+
+        await this.assertUserNotBlocked(user);
+        return user;
+    }
+
+    private async assertPasswordResetVerification(
+        user: IUser,
+        data: { otp?: string; accessToken?: string }
+    ): Promise<void> {
+        const accessToken = (data.accessToken || '').toString().trim();
+        if (accessToken) {
+            const verifiedPhone = await this.verifyMsg91AccessToken(accessToken);
+            const verifiedDigits = verifiedPhone.replace(/\D/g, '');
+            const userCandidates = this.buildMobileCandidates(user.mobile || '')
+                .map((c) => c.replace(/\D/g, ''))
+                .filter(Boolean);
+            const matches =
+                userCandidates.includes(verifiedDigits) ||
+                (verifiedDigits.length >= 10 &&
+                    userCandidates.some((c) => c.endsWith(verifiedDigits.slice(-10))));
+            if (!matches) {
+                throw new Error('OTP phone number does not match this account');
+            }
+            return;
+        }
+
+        const cleanOtp = (data.otp || '').toString().trim();
+        if (!cleanOtp || !user.otp || user.otp !== cleanOtp) {
+            throw new Error('Invalid OTP');
+        }
+        if (!user.otpExpires || new Date() > new Date(user.otpExpires)) {
+            throw new Error('OTP has expired. Please request a new one');
+        }
+    }
+
+    async userForgotPassword(
+        input: string | { email?: string; mobile?: string; extension?: string; channel?: OtpChannel }
+    ): Promise<{ otp?: string; channel: string; fallbackUsed: boolean; message: string }> {
+        const params = typeof input === 'string' ? { email: input } : (input || {});
+        const user = await this.findUserForPasswordReset(params);
+
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
         const otpExpires = addMinutes(new Date(), CONSTANTS.OTP_EXPIRY_MINUTES);
 
         user.otp = otp;
         user.otpExpires = otpExpires;
         await user.save();
 
-        // Send OTP via email
-        try {
-            await this.emailService.sendAuthOtpEmail({
-                to: email,
-                secret: otp,
-                purpose: 'RESET_PASSWORD'
+        if (params.mobile && user.mobile) {
+            const extDigits = (params.extension || '91').toString().replace(/\D/g, '') || '91';
+            const deliveryResult = await OtpDeliveryService.deliverOtp({
+                mobile: user.mobile,
+                otp,
+                extension: extDigits,
+                preferredChannel: params.channel || 'auto',
             });
-        } catch (error) {
-            AppLogger.error(`Failed to send password reset email to ${email}: ${error}`);
-            // In dev we still return OTP
+            return {
+                channel: deliveryResult.channel,
+                fallbackUsed: deliveryResult.fallbackUsed,
+                message: deliveryResult.message || 'Password reset OTP sent successfully',
+                otp: process.env.NODE_ENV !== 'production' ? otp : undefined,
+            };
         }
 
-        return { otp };
+        const targetEmail = (params.email || user.email || '').trim().toLowerCase();
+        if (targetEmail) {
+            try {
+                await this.emailService.sendAuthOtpEmail({
+                    to: targetEmail,
+                    secret: otp,
+                    purpose: 'RESET_PASSWORD',
+                });
+            } catch (error) {
+                AppLogger.error(`Failed to send password reset email to ${targetEmail}: ${error}`);
+            }
+        }
+
+        return {
+            channel: 'email',
+            fallbackUsed: false,
+            message: 'Password reset OTP sent successfully',
+            otp: process.env.NODE_ENV !== 'production' ? otp : undefined,
+        };
     }
 
-    async userResetPassword(data: { email: string; otp: string; newPassword: string }): Promise<void> {
-        const user = await User.findOne({
-            email: data.email,
-            otp: data.otp,
-            otpExpires: { $gt: new Date() }
-        });
+    async verifyResetPasswordOtp(data: {
+        email?: string;
+        mobile?: string;
+        extension?: string;
+        otp?: string;
+        accessToken?: string;
+    }): Promise<{ verified: boolean }> {
+        const user = await this.findUserForPasswordReset(data);
+        await this.assertPasswordResetVerification(user, data);
+        return { verified: true };
+    }
 
-        if (!user) {
-            throw new Error('Invalid or expired OTP');
+    async userResetPassword(data: {
+        email?: string;
+        mobile?: string;
+        extension?: string;
+        otp?: string;
+        accessToken?: string;
+        newPassword: string;
+    }): Promise<{ hasPassword: boolean }> {
+        const newPassword = (data.newPassword || '').toString();
+        if (newPassword.length < 6) {
+            throw new Error('Password must be at least 6 characters long');
         }
 
-        const hashedPassword = await bcrypt.hash(data.newPassword, 10);
+        const user = await this.findUserForPasswordReset(data);
+        await this.assertPasswordResetVerification(user, data);
+
+        const hashedPassword = await bcrypt.hash(newPassword, 10);
         user.password = hashedPassword;
         user.otp = undefined;
         user.otpExpires = undefined;
 
         await user.save();
+        return { hasPassword: true };
     }
 
     async verifyToken(token: string): Promise<IUser> {

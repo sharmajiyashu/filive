@@ -7,6 +7,7 @@ export const appWhitelistRoutes = [
     '/auth/register',
     '/auth/login',
     '/auth/forgot-password',
+    '/auth/verify-reset-otp',
     '/auth/reset-password',
     '/auth/resend-otp',
     '/auth/verify-email',

@@ -200,6 +200,54 @@ export default (router: Router) => {
         }
     });
 
+    router.post('/auth/forgot-password', async (req: Request, res: Response) => {
+        try {
+            const { email, mobile, extension, channel } = req.body || {};
+            const result = await authService.userForgotPassword({
+                email,
+                mobile,
+                extension,
+                channel: channel || 'auto',
+            });
+            return ResponseWrapper.success(res, result, result.message || 'Password reset OTP sent successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error, 400);
+        }
+    });
+
+    router.post('/auth/verify-reset-otp', async (req: Request, res: Response) => {
+        try {
+            const { email, mobile, extension, otp, accessToken } = req.body || {};
+            const result = await authService.verifyResetPasswordOtp({
+                email,
+                mobile,
+                extension,
+                otp,
+                accessToken,
+            });
+            return ResponseWrapper.success(res, result, 'OTP verified successfully');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error, 400);
+        }
+    });
+
+    router.post('/auth/reset-password', async (req: Request, res: Response) => {
+        try {
+            const { email, mobile, extension, otp, accessToken, newPassword } = req.body || {};
+            const result = await authService.userResetPassword({
+                email,
+                mobile,
+                extension,
+                otp,
+                accessToken,
+                newPassword,
+            });
+            return ResponseWrapper.success(res, result, 'Password reset successfully. You can now sign in with your new password.');
+        } catch (error: any) {
+            return ResponseWrapper.error(res, error, 400);
+        }
+    });
+
     router.post('/auth/firebase-phone-login', async (req: Request, res: Response) => {
         try {
             const { idToken, referralCode, countryId, countryCode, extension } = req.body || {};
