@@ -47,6 +47,17 @@ export async function seedCountries() {
       { name: 'China', code: 'CN', flag: 'https://flagcdn.com/w160/cn.png', currencySymbol: '¥', currencyCode: 'CNY', exchangeRate: 7.24 },
       { name: 'Japan', code: 'JP', flag: 'https://flagcdn.com/w160/jp.png', currencySymbol: '¥', currencyCode: 'JPY', exchangeRate: 155 },
       { name: 'Saudi Arabia', code: 'SA', flag: 'https://flagcdn.com/w160/sa.png', currencySymbol: 'SR', currencyCode: 'SAR', exchangeRate: 3.75 },
+      { name: 'Philippines', code: 'PH', flag: 'https://flagcdn.com/w160/ph.png', currencySymbol: '₱', currencyCode: 'PHP', exchangeRate: 56 },
+      { name: 'Indonesia', code: 'ID', flag: 'https://flagcdn.com/w160/id.png', currencySymbol: 'Rp', currencyCode: 'IDR', exchangeRate: 15800 },
+      { name: 'Malaysia', code: 'MY', flag: 'https://flagcdn.com/w160/my.png', currencySymbol: 'RM', currencyCode: 'MYR', exchangeRate: 4.45 },
+      { name: 'Thailand', code: 'TH', flag: 'https://flagcdn.com/w160/th.png', currencySymbol: '฿', currencyCode: 'THB', exchangeRate: 35.5 },
+      { name: 'Vietnam', code: 'VN', flag: 'https://flagcdn.com/w160/vn.png', currencySymbol: '₫', currencyCode: 'VND', exchangeRate: 25000 },
+      { name: 'Cambodia', code: 'KH', flag: 'https://flagcdn.com/w160/kh.png', currencySymbol: '៛', currencyCode: 'KHR', exchangeRate: 4100 },
+      { name: 'Taiwan', code: 'TW', flag: 'https://flagcdn.com/w160/tw.png', currencySymbol: 'NT$', currencyCode: 'TWD', exchangeRate: 32 },
+      { name: 'Hong Kong', code: 'HK', flag: 'https://flagcdn.com/w160/hk.png', currencySymbol: 'HK$', currencyCode: 'HKD', exchangeRate: 7.8 },
+      { name: 'Turkey', code: 'TR', flag: 'https://flagcdn.com/w160/tr.png', currencySymbol: '₺', currencyCode: 'TRY', exchangeRate: 32 },
+      { name: 'Nigeria', code: 'NG', flag: 'https://flagcdn.com/w160/ng.png', currencySymbol: '₦', currencyCode: 'NGN', exchangeRate: 1500 },
+      { name: 'Bahrain', code: 'BH', flag: 'https://flagcdn.com/w160/bh.png', currencySymbol: 'BD', currencyCode: 'BHD', exchangeRate: 0.376 },
     ];
 
     for (const item of rawCountries) {

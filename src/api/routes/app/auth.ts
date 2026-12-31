@@ -7,7 +7,7 @@ import { sendOtpSchema, verifyOtpSchema, userRegisterSchema, userLoginSchema, go
 import { appAuthMiddleware } from '../../middleware/appAuthMiddleware';
 import { UserService } from '../../../services/app/UserService';
 import User from '../../../models/User';
-import { countryCodeFromIpHeaders, resolveIpCountryFromRequest } from '../../../utils/phoneCountry';
+import { countryCodeFromIpHeaders, extractClientIp, resolveIpCountryFromRequest } from '../../../utils/phoneCountry';
 import { normalizeCoinSellerFlags } from '../../../utils/activeStorePopulate';
 import { attachUserCountryAndAge } from '../../../utils/userLookup';
 
@@ -412,11 +412,13 @@ export default (router: Router) => {
         validate(googleLoginSchema, 'body'),
         async (req: Request, res: Response) => {
             try {
-                const { idToken, accessToken, serverAuthCode, email, name, googleId, photoUrl, countryId, countryCode, lat, lng, referredBy, extension } = req.body;
+                const { idToken, accessToken, serverAuthCode, email, name, googleId, photoUrl, countryId, countryCode, lat, lng, referredBy, extension, deviceLocale, localeCountryCode, timezoneName, timezoneOffsetMinutes } = req.body;
                 const { deviceId, deviceModel } = getDeviceSignals(req);
+                const clientIp = extractClientIp(req) || undefined;
                 const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
                 const parsedLat = lat != null ? Number(lat) : (req.body.location?.lat != null ? Number(req.body.location.lat) : undefined);
                 const parsedLng = lng != null ? Number(lng) : (req.body.location?.lng != null ? Number(req.body.location.lng) : undefined);
+                const parsedTzOffset = timezoneOffsetMinutes != null ? Number(timezoneOffsetMinutes) : undefined;
                 const result = await authService.googleAuth({
                     idToken,
                     accessToken,
@@ -432,6 +434,11 @@ export default (router: Router) => {
                     referredBy,
                     extension,
                     ipCountry,
+                    clientIp,
+                    deviceLocale,
+                    localeCountryCode,
+                    timezoneName,
+                    timezoneOffsetMinutes: Number.isFinite(parsedTzOffset) ? parsedTzOffset : undefined,
                     deviceId,
                     deviceModel,
                 });
@@ -549,6 +556,12 @@ export default (router: Router) => {
             const countryCode = req.body.countryCode;
             const referredBy = req.body.referredBy || req.body.referralCode;
             const extension = req.body.extension;
+            const deviceLocale = req.body.deviceLocale;
+            const localeCountryCode = req.body.localeCountryCode;
+            const timezoneName = req.body.timezoneName;
+            const parsedTzOffset = req.body.timezoneOffsetMinutes != null ? Number(req.body.timezoneOffsetMinutes) : undefined;
+            const timezoneOffsetMinutes = Number.isFinite(parsedTzOffset) ? parsedTzOffset : undefined;
+            const clientIp = extractClientIp(req) || undefined;
             const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
             const { deviceId, deviceModel } = getDeviceSignals(req);
 
@@ -570,6 +583,11 @@ export default (router: Router) => {
                     referredBy,
                     extension,
                     ipCountry,
+                    clientIp,
+                    deviceLocale,
+                    localeCountryCode,
+                    timezoneName,
+                    timezoneOffsetMinutes,
                     deviceId,
                     deviceModel,
                 });
@@ -586,6 +604,11 @@ export default (router: Router) => {
                     referredBy,
                     extension,
                     ipCountry,
+                    clientIp,
+                    deviceLocale,
+                    localeCountryCode,
+                    timezoneName,
+                    timezoneOffsetMinutes,
                     deviceId,
                     deviceModel,
                 });
@@ -603,6 +626,11 @@ export default (router: Router) => {
                     referredBy,
                     extension,
                     ipCountry,
+                    clientIp,
+                    deviceLocale,
+                    localeCountryCode,
+                    timezoneName,
+                    timezoneOffsetMinutes,
                     deviceId,
                     deviceModel,
                 });
@@ -624,9 +652,11 @@ export default (router: Router) => {
      */
     router.post('/auth/apple', async (req: Request, res: Response) => {
         try {
-            const { identityToken, idToken, authorizationCode, accessToken, email, name, appleId, photoUrl, countryId, countryCode, referredBy, extension } = req.body;
+            const { identityToken, idToken, authorizationCode, accessToken, email, name, appleId, photoUrl, countryId, countryCode, referredBy, extension, deviceLocale, localeCountryCode, timezoneName, timezoneOffsetMinutes } = req.body;
             const { deviceId, deviceModel } = getDeviceSignals(req);
+            const clientIp = extractClientIp(req) || undefined;
             const ipCountry = (await resolveIpCountryFromRequest(req)) || undefined;
+            const parsedTzOffset = timezoneOffsetMinutes != null ? Number(timezoneOffsetMinutes) : undefined;
             const result = await authService.appleAuth({
                 identityToken: identityToken || idToken,
                 authorizationCode: authorizationCode || accessToken,
@@ -639,6 +669,11 @@ export default (router: Router) => {
                 referredBy,
                 extension,
                 ipCountry,
+                clientIp,
+                deviceLocale,
+                localeCountryCode,
+                timezoneName,
+                timezoneOffsetMinutes: Number.isFinite(parsedTzOffset) ? parsedTzOffset : undefined,
                 deviceId,
                 deviceModel,
             });

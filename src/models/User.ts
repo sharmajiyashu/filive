@@ -30,6 +30,8 @@ export interface IUser extends Document {
     zipcode?: string;
   };
   lastLoginAt?: Date;
+  signupIp?: string;
+  lastLoginIp?: string;
   fcmTokens?: { token: string; deviceType?: string; updatedAt?: Date }[];
   isVerified: boolean;
   isPremium: boolean;
@@ -191,6 +193,8 @@ const UserSchema: Schema = new Schema(
       zipcode: { type: String },
     },
     lastLoginAt: { type: Date },
+    signupIp: { type: String },
+    lastLoginIp: { type: String },
     fcmTokens: [
       {
         token: { type: String, required: true },

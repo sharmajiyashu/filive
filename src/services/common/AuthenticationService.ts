@@ -520,6 +520,10 @@ export class AuthenticationService {
             extension?: string;
             phoneNumber?: string;
             ipCountry?: string;
+            localeCountryCode?: string;
+            deviceLocale?: string;
+            timezoneName?: string;
+            timezoneOffsetMinutes?: number;
         }
     ): Promise<boolean> {
         const hasId = Boolean(user.countryId);
@@ -550,6 +554,10 @@ export class AuthenticationService {
             countryCode: cleanSignalCode || existingRaw,
             extension: dialExt,
             ipCountry: signals?.ipCountry,
+            localeCountryCode: signals?.localeCountryCode,
+            deviceLocale: signals?.deviceLocale,
+            timezoneName: signals?.timezoneName,
+            timezoneOffsetMinutes: signals?.timezoneOffsetMinutes,
         });
 
         const fallbackCode = resolved?.country
@@ -1813,6 +1821,11 @@ export class AuthenticationService {
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
+        clientIp?: string;
+        deviceLocale?: string;
+        localeCountryCode?: string;
+        timezoneName?: string;
+        timezoneOffsetMinutes?: number;
         deviceId?: string;
         deviceModel?: string;
         appType?: 'filive' | 'fivo';
@@ -1981,6 +1994,10 @@ export class AuthenticationService {
                     countryCode: payload.countryCode,
                     extension: payload.extension,
                     ipCountry: payload.ipCountry,
+                    localeCountryCode: payload.localeCountryCode,
+                    deviceLocale: payload.deviceLocale,
+                    timezoneName: payload.timezoneName,
+                    timezoneOffsetMinutes: payload.timezoneOffsetMinutes,
                     lat: payload.lat,
                     lng: payload.lng,
                 });
@@ -1993,6 +2010,10 @@ export class AuthenticationService {
                 }
             }
 
+            if (payload.clientIp) {
+                user.lastLoginIp = payload.clientIp;
+                if (!user.signupIp) user.signupIp = payload.clientIp;
+            }
             if (user.videoVerificationStatus === 'approved' && !user.isVerified) {
                 user.isVerified = true;
                 hasChanges = true;
@@ -2021,6 +2042,10 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                localeCountryCode: payload.localeCountryCode,
+                deviceLocale: payload.deviceLocale,
+                timezoneName: payload.timezoneName,
+                timezoneOffsetMinutes: payload.timezoneOffsetMinutes,
                 lat: payload.lat,
                 lng: payload.lng,
             });
@@ -2062,6 +2087,8 @@ export class AuthenticationService {
                 country: resolvedCountry?.country,
                 countryCode: resolvedCountry?.country,
                 nationality: resolvedCountry?.country,
+                signupIp: payload.clientIp,
+                lastLoginIp: payload.clientIp,
                 lastLoginAt: new Date(),
                 registerIn: appType,
                 loginIn: appType,
@@ -2135,6 +2162,11 @@ export class AuthenticationService {
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
+        clientIp?: string;
+        deviceLocale?: string;
+        localeCountryCode?: string;
+        timezoneName?: string;
+        timezoneOffsetMinutes?: number;
         deviceId?: string;
         deviceModel?: string;
         appType?: 'filive' | 'fivo';
@@ -2230,6 +2262,10 @@ export class AuthenticationService {
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
             });
+            if (payload.clientIp) {
+                user.lastLoginIp = payload.clientIp;
+                if (!user.signupIp) user.signupIp = payload.clientIp;
+            }
             user.lastLoginAt = new Date();
             await user.save();
             await user.populate('countryId');
@@ -2242,6 +2278,10 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                localeCountryCode: payload.localeCountryCode,
+                deviceLocale: payload.deviceLocale,
+                timezoneName: payload.timezoneName,
+                timezoneOffsetMinutes: payload.timezoneOffsetMinutes,
                 lat: payload.lat,
                 lng: payload.lng,
             });
@@ -2283,6 +2323,8 @@ export class AuthenticationService {
                 country: resolvedCountry?.country,
                 countryCode: resolvedCountry?.country,
                 nationality: resolvedCountry?.country,
+                signupIp: payload.clientIp,
+                lastLoginIp: payload.clientIp,
                 lastLoginAt: new Date(),
                 registerIn: appType,
                 loginIn: appType,
@@ -2357,6 +2399,11 @@ export class AuthenticationService {
         referredBy?: string;
         extension?: string;
         ipCountry?: string;
+        clientIp?: string;
+        deviceLocale?: string;
+        localeCountryCode?: string;
+        timezoneName?: string;
+        timezoneOffsetMinutes?: number;
         deviceId?: string;
         deviceModel?: string;
         appType?: 'filive' | 'fivo';
@@ -2430,6 +2477,10 @@ export class AuthenticationService {
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
             });
+            if (payload.clientIp) {
+                user.lastLoginIp = payload.clientIp;
+                if (!user.signupIp) user.signupIp = payload.clientIp;
+            }
             user.lastLoginAt = new Date();
             await user.save();
             await user.populate('countryId');
@@ -2441,6 +2492,10 @@ export class AuthenticationService {
                 countryCode: payload.countryCode,
                 extension: payload.extension,
                 ipCountry: payload.ipCountry,
+                localeCountryCode: payload.localeCountryCode,
+                deviceLocale: payload.deviceLocale,
+                timezoneName: payload.timezoneName,
+                timezoneOffsetMinutes: payload.timezoneOffsetMinutes,
                 lat: payload.lat,
                 lng: payload.lng,
             });
@@ -2482,6 +2537,8 @@ export class AuthenticationService {
                 country: resolvedCountry?.country,
                 countryCode: resolvedCountry?.country,
                 nationality: resolvedCountry?.country,
+                signupIp: payload.clientIp,
+                lastLoginIp: payload.clientIp,
                 lastLoginAt: new Date(),
                 referredBy: referrerObjId,
                 registerIn: appType,

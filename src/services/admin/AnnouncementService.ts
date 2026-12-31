@@ -1,7 +1,12 @@
 import { Service, Container } from 'typedi';
 import mongoose from 'mongoose';
 import { Server } from 'socket.io';
-import Announcement from '../../models/Announcement';
+import Announcement, {
+  ANNOUNCEMENT_AUDIENCE_TYPES,
+  type AnnouncementAudienceType,
+} from '../../models/Announcement';
+import Agency from '../../models/Agency';
+import AgencyHost from '../../models/AgencyHost';
 import Media from '../../models/Media';
 import User from '../../models/User';
 import Message from '../../models/Message';
@@ -35,6 +40,173 @@ export class AnnouncementService {
     return sysUser._id.toString();
   }
 
+  public normalizeAudienceType(raw?: string): AnnouncementAudienceType {
+    const value = (raw || 'all').trim().toLowerCase() as AnnouncementAudienceType;
+    if ((ANNOUNCEMENT_AUDIENCE_TYPES as readonly string[]).includes(value)) {
+      return value;
+    }
+    throw new Error(`Invalid audienceType '${raw}'`);
+  }
+
+  public normalizeAudienceSelection(
+    rawAudienceType?: string,
+    rawAudienceTypes?: unknown
+  ): { audienceType: AnnouncementAudienceType; audienceTypes: AnnouncementAudienceType[] } {
+    let parsedList: string[] = [];
+
+    if (Array.isArray(rawAudienceTypes)) {
+      parsedList = rawAudienceTypes.map((v) => String(v));
+    } else if (typeof rawAudienceTypes === 'string' && rawAudienceTypes.trim()) {
+      const trimmed = rawAudienceTypes.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const arr = JSON.parse(trimmed);
+          if (Array.isArray(arr)) parsedList = arr.map((v) => String(v));
+        } catch {
+          parsedList = trimmed.split(',');
+        }
+      } else {
+        parsedList = trimmed.split(',');
+      }
+    } else if (rawAudienceType && rawAudienceType !== 'custom') {
+      parsedList = [rawAudienceType];
+    }
+
+    const cleaned = Array.from(
+      new Set(
+        parsedList
+          .map((item) => item.trim().toLowerCase())
+          .filter(Boolean)
+          .map((item) => this.normalizeAudienceType(item))
+      )
+    ).filter((item) => item !== 'custom');
+
+    if (cleaned.includes('specific_user')) {
+      return { audienceType: 'specific_user', audienceTypes: ['specific_user'] };
+    }
+    if (cleaned.length === 0 || cleaned.includes('all')) {
+      return { audienceType: 'all', audienceTypes: ['all'] };
+    }
+    if (cleaned.length === 1) {
+      return { audienceType: cleaned[0], audienceTypes: cleaned };
+    }
+    return { audienceType: 'custom', audienceTypes: cleaned };
+  }
+
+  private async buildAudienceUserQuery(
+    audienceTypes: AnnouncementAudienceType[],
+    userId?: string
+  ): Promise<Record<string, any>> {
+    const baseQuery: Record<string, any> = {
+      userRole: 'user',
+      isBlocked: { $ne: true },
+      instantBlock: { $ne: true },
+      deviceBan: { $ne: true },
+      isDeleted: { $ne: true },
+    };
+
+    const selected = new Set(audienceTypes);
+    if (selected.has('specific_user')) {
+      if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+        throw new Error('userId is required for specific_user audience');
+      }
+      return {
+        _id: new mongoose.Types.ObjectId(userId),
+        isDeleted: { $ne: true },
+      };
+    }
+
+    if (selected.size === 0 || selected.has('all')) {
+      return baseQuery;
+    }
+
+    const andClauses: Record<string, any>[] = [baseQuery];
+
+    // 1. Verification dimension (AND across dimensions; both checked = no restriction)
+    const wantVerified = selected.has('verified');
+    const wantUnverified = selected.has('unverified');
+    if (wantVerified && !wantUnverified) {
+      andClauses.push({
+        $or: [{ videoVerificationStatus: 'approved' }, { isVerified: true }],
+      });
+    } else if (wantUnverified && !wantVerified) {
+      andClauses.push({
+        videoVerificationStatus: { $ne: 'approved' },
+        isVerified: { $ne: true },
+      });
+    }
+
+    // 2. Gender dimension (AND across dimensions; both checked = no restriction)
+    const wantFemale = selected.has('female');
+    const wantMale = selected.has('male');
+    if (wantFemale && !wantMale) {
+      andClauses.push({ gender: { $regex: /^female$/i } });
+    } else if (wantMale && !wantFemale) {
+      andClauses.push({ gender: { $regex: /^male$/i } });
+    }
+
+    // 3. Role / Account Type dimension (OR among selected roles, AND with Verification + Gender)
+    const roleClauses: Record<string, any>[] = [];
+    if (selected.has('host')) {
+      const approvedAgencies = await Agency.find({ status: 'approved' })
+        .select('_id')
+        .lean();
+      const approvedAgencyIds = approvedAgencies.map((a: any) => a._id);
+      const hostDocs = await AgencyHost.find({
+        agencyId: { $in: approvedAgencyIds },
+        status: { $in: ['ACCEPTED', 'approved'] },
+      })
+        .select('userId')
+        .lean();
+      const hostUserIds = Array.from(
+        new Set(hostDocs.map((h: any) => h.userId).filter(Boolean))
+      );
+      roleClauses.push({ _id: { $in: hostUserIds } });
+    }
+
+    if (selected.has('agency')) {
+      const approvedAgencies = await Agency.find({ status: 'approved' })
+        .select('creatorId')
+        .lean();
+      const agencyOwnerIds = Array.from(
+        new Set(approvedAgencies.map((a: any) => a.creatorId).filter(Boolean))
+      );
+      roleClauses.push({ _id: { $in: agencyOwnerIds } });
+    }
+
+    if (selected.has('coinseller')) {
+      roleClauses.push({
+        isCoinseller: true,
+        isCoinsellerActive: { $ne: false },
+      });
+    }
+
+    if (roleClauses.length === 1) {
+      andClauses.push(roleClauses[0]);
+    } else if (roleClauses.length > 1) {
+      andClauses.push({ $or: roleClauses });
+    }
+
+    return andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
+  }
+
+  public async previewAudienceCount(
+    rawAudienceType?: string,
+    rawAudienceTypes?: unknown,
+    userId?: string
+  ) {
+    const { audienceType, audienceTypes } = this.normalizeAudienceSelection(
+      rawAudienceType,
+      rawAudienceTypes
+    );
+    if (audienceType === 'specific_user' && (!userId || !mongoose.Types.ObjectId.isValid(userId))) {
+      return { audienceType, audienceTypes, count: 0 };
+    }
+    const query = await this.buildAudienceUserQuery(audienceTypes, userId);
+    const count = await User.countDocuments(query);
+    return { audienceType, audienceTypes, count };
+  }
+
   public async getSummary() {
     const [
       totalAnnouncement,
@@ -42,6 +214,7 @@ export class AnnouncementService {
       inactive,
       allAudience,
       specificUser,
+      targetedAudience,
       imageMedia,
       videoMedia,
       textOnly,
@@ -51,6 +224,7 @@ export class AnnouncementService {
       Announcement.countDocuments({ status: 'inactive' }),
       Announcement.countDocuments({ audienceType: 'all' }),
       Announcement.countDocuments({ audienceType: 'specific_user' }),
+      Announcement.countDocuments({ audienceType: { $nin: ['all', 'specific_user'] } }),
       Announcement.countDocuments({ mediaType: 'image' }),
       Announcement.countDocuments({ mediaType: 'video' }),
       Announcement.countDocuments({ mediaType: 'none' }),
@@ -62,19 +236,34 @@ export class AnnouncementService {
       inactive,
       allAudience,
       specificUser,
+      targetedAudience,
       imageMedia,
       videoMedia,
       textOnly,
     };
   }
 
-  public async list(opts: { page?: number; limit?: number; search?: string; status?: string }) {
+  public async list(opts: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    status?: string;
+    audienceType?: string;
+  }) {
     const page = opts.page || 1;
     const limit = opts.limit || 10;
     const query: any = {};
 
     if (opts.status && opts.status !== 'all') {
       query.status = opts.status;
+    }
+
+    if (opts.audienceType && opts.audienceType !== 'all_types') {
+      const filterVal = this.normalizeAudienceType(opts.audienceType);
+      query.$and = query.$and || [];
+      query.$and.push({
+        $or: [{ audienceType: filterVal }, { audienceTypes: filterVal }],
+      });
     }
 
     if (opts.search?.trim()) {
@@ -221,7 +410,8 @@ export class AnnouncementService {
     message: string;
     redirectUrl?: string;
     buttonText?: string;
-    audienceType: 'all' | 'specific_user';
+    audienceType?: string;
+    audienceTypes?: unknown;
     userId?: string;
     mediaType?: 'image' | 'video' | 'none';
     mediaId?: string;
@@ -231,7 +421,11 @@ export class AnnouncementService {
       throw new Error('Title and message are required');
     }
 
-    const audienceType = opts.audienceType === 'specific_user' ? 'specific_user' : 'all';
+    const { audienceType, audienceTypes } = this.normalizeAudienceSelection(
+      opts.audienceType,
+      opts.audienceTypes
+    );
+
     if (audienceType === 'specific_user') {
       if (!opts.userId || !mongoose.Types.ObjectId.isValid(opts.userId)) {
         throw new Error('userId is required for specific_user audience');
@@ -243,6 +437,10 @@ export class AnnouncementService {
     let mediaType: 'image' | 'video' | 'none' = opts.mediaType || 'none';
     if (!opts.mediaId) mediaType = 'none';
 
+    const targetQuery = await this.buildAudienceUserQuery(audienceTypes, opts.userId);
+    const targetUsers = await User.find(targetQuery).select('_id').lean();
+    const targetUserIds = targetUsers.map((u) => u._id.toString());
+
     const normalizedRedirectUrl = this.normalizeRedirectUrl(opts.redirectUrl);
     const announcement = await Announcement.create({
       title: opts.title.trim(),
@@ -250,7 +448,9 @@ export class AnnouncementService {
       redirectUrl: normalizedRedirectUrl,
       buttonText: opts.buttonText?.trim() || undefined,
       audienceType,
+      audienceTypes,
       userId: audienceType === 'specific_user' ? opts.userId : undefined,
+      targetCount: targetUserIds.length,
       mediaType,
       mediaId: opts.mediaId || undefined,
       status: 'active',
@@ -258,18 +458,11 @@ export class AnnouncementService {
     });
 
     const systemSenderId = await this.resolveSystemSenderId();
-    let targetUserIds: string[] = [];
-
-    if (audienceType === 'specific_user' && opts.userId) {
-      targetUserIds = [opts.userId];
-    } else {
-      const users = await User.find({ userRole: 'user', isBlocked: false }).select('_id').lean();
-      targetUserIds = users.map((u) => u._id.toString());
-    }
 
     // Deliver chat + push asynchronously so create response stays fast
     setImmediate(async () => {
       try {
+        if (targetUserIds.length === 0) return;
         await this.deliverToChat(announcement, targetUserIds, systemSenderId);
         let pushRedirectUrl = announcement.redirectUrl || '';
         if (audienceType === 'specific_user' && targetUserIds.length === 1 && pushRedirectUrl) {

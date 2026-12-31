@@ -22,8 +22,21 @@ export default (router: Router) => {
       const limit = parseInt(req.query.limit?.toString() || '10');
       const search = req.query.search?.toString();
       const status = req.query.status?.toString();
-      const result = await announcementService.list({ page, limit, search, status });
+      const audienceType = req.query.audienceType?.toString();
+      const result = await announcementService.list({ page, limit, search, status, audienceType });
       return ResponseWrapper.success(res, result, 'Announcements fetched successfully');
+    } catch (error: any) {
+      return ResponseWrapper.error(res, error);
+    }
+  });
+
+  announcementRouter.get('/audience-preview', async (req: any, res: Response) => {
+    try {
+      const audienceType = req.query.audienceType?.toString();
+      const audienceTypes = req.query.audienceTypes?.toString();
+      const userId = req.query.userId?.toString();
+      const result = await announcementService.previewAudienceCount(audienceType, audienceTypes, userId);
+      return ResponseWrapper.success(res, result, 'Audience count fetched successfully');
     } catch (error: any) {
       return ResponseWrapper.error(res, error);
     }
@@ -40,7 +53,7 @@ export default (router: Router) => {
 
   announcementRouter.post('/', upload.single('media'), async (req: any, res: Response) => {
     try {
-      const { title, message, redirectUrl, buttonText, audienceType, userId, mediaType } = req.body;
+      const { title, message, redirectUrl, buttonText, audienceType, audienceTypes, userId, mediaType } = req.body;
       let mediaId: string | undefined;
 
       let resolvedMediaType: 'image' | 'video' | 'none' =
@@ -62,7 +75,8 @@ export default (router: Router) => {
         message,
         redirectUrl,
         buttonText,
-        audienceType: audienceType === 'specific_user' ? 'specific_user' : 'all',
+        audienceType,
+        audienceTypes,
         userId,
         mediaType: resolvedMediaType,
         mediaId,

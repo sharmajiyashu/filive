@@ -1,12 +1,29 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export const ANNOUNCEMENT_AUDIENCE_TYPES = [
+  'all',
+  'specific_user',
+  'verified',
+  'unverified',
+  'female',
+  'male',
+  'host',
+  'agency',
+  'coinseller',
+  'custom',
+] as const;
+
+export type AnnouncementAudienceType = (typeof ANNOUNCEMENT_AUDIENCE_TYPES)[number];
+
 export interface IAnnouncement extends Document {
   title: string;
   message: string;
   redirectUrl?: string;
   buttonText?: string;
-  audienceType: 'all' | 'specific_user';
+  audienceType: AnnouncementAudienceType;
+  audienceTypes: AnnouncementAudienceType[];
   userId?: mongoose.Types.ObjectId;
+  targetCount?: number;
   mediaType: 'image' | 'video' | 'none';
   mediaId?: mongoose.Types.ObjectId;
   status: 'active' | 'inactive';
@@ -21,8 +38,20 @@ const AnnouncementSchema: Schema = new Schema(
     message: { type: String, required: true },
     redirectUrl: { type: String },
     buttonText: { type: String },
-    audienceType: { type: String, enum: ['all', 'specific_user'], default: 'all', required: true },
+    audienceType: {
+      type: String,
+      enum: ANNOUNCEMENT_AUDIENCE_TYPES,
+      default: 'all',
+      required: true,
+      index: true,
+    },
+    audienceTypes: {
+      type: [String],
+      enum: ANNOUNCEMENT_AUDIENCE_TYPES,
+      default: ['all'],
+    },
     userId: { type: Schema.Types.ObjectId, ref: 'User' },
+    targetCount: { type: Number, default: 0 },
     mediaType: { type: String, enum: ['image', 'video', 'none'], default: 'none' },
     mediaId: { type: Schema.Types.ObjectId, ref: 'Media' },
     status: { type: String, enum: ['active', 'inactive'], default: 'active', index: true },

@@ -134,10 +134,13 @@ export function countryCodeFromIpHeaders(headers?: Record<string, any> | null): 
 const IP_COUNTRY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const ipCountryCache = new Map<string, { code: string | null; expiresAt: number }>();
 
-function extractClientIp(req: { headers?: Record<string, any>; ip?: string; socket?: { remoteAddress?: string } }): string | null {
+export function extractClientIp(req: { headers?: Record<string, any>; ip?: string; socket?: { remoteAddress?: string } }): string | null {
   const xff = req.headers?.['x-forwarded-for'];
   const rawXff = Array.isArray(xff) ? xff[0] : xff;
   const candidates = [
+    typeof req.headers?.['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : '',
+    typeof req.headers?.['true-client-ip'] === 'string' ? req.headers['true-client-ip'].trim() : '',
+    typeof req.headers?.['x-client-ip'] === 'string' ? req.headers['x-client-ip'].trim() : '',
     ...(typeof rawXff === 'string' ? rawXff.split(',').map((s) => s.trim()) : []),
     typeof req.headers?.['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '',
     typeof req.ip === 'string' ? req.ip.trim() : '',
@@ -166,7 +169,7 @@ function extractClientIp(req: { headers?: Record<string, any>; ip?: string; sock
 
 /**
  * Resolves the visitor's ISO-2 country code from CDN headers first, then falls back
- * to a fast, cached public IP lookup so direct/VPS deployments do not miss GeoIP.
+ * to fast cached public IP lookups so direct/VPS deployments do not miss GeoIP.
  */
 export async function resolveIpCountryFromRequest(req: {
   headers?: Record<string, any>;
@@ -184,18 +187,92 @@ export async function resolveIpCountryFromRequest(req: {
     return cached.code;
   }
 
-  try {
-    const res = await axios.get(`https://api.country.is/${encodeURIComponent(ip)}`, { timeout: 1500 });
-    const rawCode = typeof res.data?.country === 'string' ? res.data.country.trim().toUpperCase() : '';
-    const code = /^[A-Z]{2}$/.test(rawCode) && rawCode !== 'XX' ? rawCode : null;
-    if (ipCountryCache.size > 2000) {
-      ipCountryCache.clear();
+  const providers: Array<{ url: string; field?: string; plainText?: boolean }> = [
+    { url: `https://api.country.is/${encodeURIComponent(ip)}`, field: 'country' },
+    { url: `https://ipwho.is/${encodeURIComponent(ip)}`, field: 'country_code' },
+    { url: `https://ipapi.co/${encodeURIComponent(ip)}/country_code/`, plainText: true },
+  ];
+
+  for (const provider of providers) {
+    try {
+      const res = await axios.get(provider.url, { timeout: 1800 });
+      const raw = provider.plainText
+        ? String(res.data ?? '')
+        : String((res.data as any)?.[provider.field || 'country'] ?? '');
+      const rawCode = raw.trim().toUpperCase();
+      const code = /^[A-Z]{2}$/.test(rawCode) && rawCode !== 'XX' ? rawCode : null;
+      if (code) {
+        if (ipCountryCache.size > 2000) {
+          ipCountryCache.clear();
+        }
+        ipCountryCache.set(ip, { code, expiresAt: Date.now() + IP_COUNTRY_CACHE_TTL_MS });
+        return code;
+      }
+    } catch {
+      // try next GeoIP provider
     }
-    ipCountryCache.set(ip, { code, expiresAt: Date.now() + IP_COUNTRY_CACHE_TTL_MS });
-    return code;
-  } catch {
-    return null;
   }
+  return null;
+}
+
+export function isoFromLocaleAndTimezone(signals: {
+  localeCountryCode?: string | null;
+  deviceLocale?: string | null;
+  timezoneName?: string | null;
+  timezoneOffsetMinutes?: number | null;
+}): string | null {
+  const rawLocaleIso = (signals.localeCountryCode || '').trim().toUpperCase();
+  const tagParts = (signals.deviceLocale || '').trim().split(/[-_]/);
+  const tagRegion = tagParts.length >= 2 ? tagParts[tagParts.length - 1].toUpperCase() : '';
+  const localeIso = /^[A-Z]{2}$/.test(rawLocaleIso) && rawLocaleIso !== 'XX'
+    ? rawLocaleIso
+    : (/^[A-Z]{2}$/.test(tagRegion) && tagRegion !== 'XX' ? tagRegion : '');
+
+  const tzName = (signals.timezoneName || '').trim().toUpperCase();
+  const offset = typeof signals.timezoneOffsetMinutes === 'number' && Number.isFinite(signals.timezoneOffsetMinutes)
+    ? signals.timezoneOffsetMinutes
+    : null;
+
+  if (offset === 330) {
+    if (tzName.includes('SLST') || tzName.includes('LKT') || localeIso === 'LK') return 'LK';
+    return 'IN';
+  }
+  if (offset === 345) return 'NP';
+  if (offset === 210) return 'IR';
+  if (offset === 270) return 'AF';
+  if (offset === 390) return 'MM';
+  if (offset === 300 && (tzName.includes('PKT') || localeIso === 'PK')) return 'PK';
+  if (offset === 360 && (tzName.includes('BST') || localeIso === 'BD')) return 'BD';
+  if (offset === 240 && (tzName.includes('GST') || localeIso === 'AE')) return 'AE';
+
+  if (offset === 480) {
+    if (['PH', 'MY', 'SG', 'TW', 'HK', 'CN', 'MO', 'BN', 'ID', 'AU'].includes(localeIso)) {
+      return localeIso;
+    }
+    if (tzName.includes('PHT') || tzName === 'PST') return 'PH';
+    if (tzName.includes('MYT')) return 'MY';
+    if (tzName.includes('SGT')) return 'SG';
+    if (tzName.includes('HKT')) return 'HK';
+  }
+  if (offset === 420) {
+    if (['ID', 'TH', 'VN', 'KH', 'LA'].includes(localeIso)) return localeIso;
+    if (tzName.includes('WIB')) return 'ID';
+  }
+  if (offset === 540) {
+    if (['JP', 'KR', 'TL', 'PW'].includes(localeIso)) return localeIso;
+    if (tzName.includes('JST')) return 'JP';
+    if (tzName.includes('KST')) return 'KR';
+  }
+
+  if (localeIso) {
+    const isUsOffset = offset !== null && offset >= -660 && offset <= -240;
+    const isUkOffset = offset !== null && offset >= 0 && offset <= 60;
+    if (localeIso === 'US' && offset !== null && !isUsOffset) return null;
+    if (localeIso === 'GB' && offset !== null && !isUkOffset) return null;
+    return localeIso;
+  }
+
+  return null;
 }
 
 const GPS_COUNTRY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -235,6 +312,10 @@ export async function resolveCountryFromSignals(signals: {
   countryCode?: string | null;
   extension?: string | null;
   ipCountry?: string | null;
+  localeCountryCode?: string | null;
+  deviceLocale?: string | null;
+  timezoneName?: string | null;
+  timezoneOffsetMinutes?: number | null;
   lat?: number | null;
   lng?: number | null;
 }): Promise<{ countryId?: mongoose.Types.ObjectId; country?: string } | null> {
@@ -246,12 +327,19 @@ export async function resolveCountryFromSignals(signals: {
   }
 
   const gpsCountry = await reverseGeocodeCountryIso(signals.lat, signals.lng);
+  const localeTzCountry = isoFromLocaleAndTimezone({
+    localeCountryCode: signals.localeCountryCode,
+    deviceLocale: signals.deviceLocale,
+    timezoneName: signals.timezoneName,
+    timezoneOffsetMinutes: signals.timezoneOffsetMinutes,
+  });
 
   const codes = [
     signals.countryCode,
     gpsCountry,
     isoFromDialCode(signals.extension),
     signals.ipCountry,
+    localeTzCountry,
   ]
     .map((c) => (c ? String(c).trim().toUpperCase() : ''))
     .filter(Boolean);
@@ -348,6 +436,17 @@ export const ISO_TO_DIAL: Record<string, number> = {
   CN: 86,
   JP: 81,
   SA: 966,
+  PH: 63,
+  ID: 62,
+  MY: 60,
+  TH: 66,
+  VN: 84,
+  KH: 855,
+  TW: 886,
+  HK: 852,
+  TR: 90,
+  NG: 234,
+  BH: 973,
 };
 
 export function getCountryPhoneCode(isoCode?: string | null): number | undefined {
